@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360" role="img" aria-labelledby="title">
+  <title id="title">Gambar menu belum tersedia</title>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f8f2ed"/>
+      <stop offset="1" stop-color="#ead9ca"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#background)"/>
+  <circle cx="320" cy="155" r="68" fill="#fff" fill-opacity=".72"/>
+  <path d="M288 115h64l-7 93a18 18 0 0 1-18 17h-14a18 18 0 0 1-18-17z" fill="#a86b46"/>
+  <path d="m303 115 8-27h18l8 27" fill="none" stroke="#7a4c2f" stroke-linecap="round" stroke-linejoin="round" stroke-width="8"/>
+  <circle cx="310" cy="173" r="5" fill="#fff"/>
+  <circle cx="329" cy="187" r="5" fill="#fff"/>
+  <text x="320" y="285" fill="#69452f" font-family="Arial, sans-serif" font-size="20" text-anchor="middle">Gambar menu belum tersedia</text>
+</svg>
