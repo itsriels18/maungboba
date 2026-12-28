@@ -1,15 +1,24 @@
 <?php
-session_start();
+require_once __DIR__ . '/../config/customer_session.php';
 
 header('Content-Type: application/json');
 
 require_once __DIR__ . '/../config/koneksi.php';
 
+if (
+    ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
+    || !customerCsrfIsValid()
+) {
+    http_response_code(403);
+    echo json_encode(["status" => "error", "message" => "Sesi kedaluwarsa. Muat ulang halaman."]);
+    exit;
+}
+
 /* ======================
 VALIDASI ID
 ====================== */
 
-if(!isset($_POST['id'])){
+if(!isset($_POST['id']) || (!is_string($_POST['id']) && !is_int($_POST['id']))){
 
     echo json_encode([
         "status" => "error",
@@ -19,13 +28,30 @@ if(!isset($_POST['id'])){
     exit;
 }
 
-$id = (int)$_POST['id'];
+$id = filter_var($_POST['id'], FILTER_VALIDATE_INT);
+if ($id === false || $id < 1) {
+    echo json_encode([
+        "status" => "error",
+        "message" => "ID menu tidak valid"
+    ]);
+    exit;
+}
 
 /* ======================
 VALIDASI QTY
 ====================== */
 
-$qty = isset($_POST['qty']) ? (int) $_POST['qty'] : 1;
+$qtyInput = $_POST['qty'] ?? '1';
+$qty = (is_string($qtyInput) || is_int($qtyInput))
+    ? filter_var($qtyInput, FILTER_VALIDATE_INT)
+    : false;
+if ($qty === false) {
+    echo json_encode([
+        "status" => "error",
+        "message" => "Jumlah menu tidak valid"
+    ]);
+    exit;
+}
 if($qty < 1 || $qty > 99){
     echo json_encode([
         "status" => "error",
@@ -38,9 +64,15 @@ if($qty < 1 || $qty > 99){
 CATATAN
 ====================== */
 
-$catatan = isset($_POST['catatan'])
-? trim($_POST['catatan'])
-: '';
+$catatanInput = $_POST['catatan'] ?? '';
+if (!is_string($catatanInput)) {
+    echo json_encode([
+        "status" => "error",
+        "message" => "Catatan menu tidak valid"
+    ]);
+    exit;
+}
+$catatan = trim($catatanInput);
 
 if(strlen($catatan) > 200){
     $catatan = substr($catatan, 0, 200);
@@ -173,9 +205,15 @@ if(!$found){
 SUCCESS
 ====================== */
 
+$cartCount = 0;
+foreach ($_SESSION['keranjang'] as $cartItem) {
+    $cartCount += (int) $cartItem['qty'];
+}
+
 echo json_encode([
 
-    "status" => "success"
+    "status" => "success",
+    "cart_count" => $cartCount
 
 ]);
 

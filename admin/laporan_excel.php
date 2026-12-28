@@ -12,9 +12,22 @@ if ($period['error'] !== '') {
     header('Location: laporan.php?error=tanggal');
     exit;
 }
-
-header("Content-Type: application/vnd.ms-excel");
-header("Content-Disposition: attachment; filename=Laporan_Kedai_Maung_Boba.xls");
+$paymentStatusInput = $_GET['pembayaran'] ?? 'semua';
+$paymentStatus = is_string($paymentStatusInput) ? $paymentStatusInput : 'semua';
+if (!in_array($paymentStatus, ['semua', 'dibayar', 'menunggu_verifikasi', 'perlu_refund', 'dikembalikan', 'dibatalkan'], true)) {
+    $paymentStatus = 'semua';
+}
+$paymentMethodInput = $_GET['metode'] ?? 'semua';
+$paymentMethod = is_string($paymentMethodInput) ? $paymentMethodInput : 'semua';
+if (!in_array($paymentMethod, ['semua', 'cash', 'qris'], true)) {
+    $paymentMethod = 'semua';
+}
+if ($paymentStatus !== 'semua') {
+    $where .= " AND status_pembayaran='" . mysqli_real_escape_string($conn, $paymentStatus) . "'";
+}
+if ($paymentMethod !== 'semua') {
+    $where .= " AND metode_pembayaran='" . mysqli_real_escape_string($conn, $paymentMethod) . "'";
+}
 
 $query = mysqli_query($conn,"
 SELECT *
@@ -24,14 +37,22 @@ ORDER BY tanggal DESC
 ");
 
 $total = mysqli_query($conn,"
-SELECT SUM(total_harga) as total
+SELECT COALESCE(SUM(total_harga), 0) as total
 FROM pesanan
 WHERE $where
-AND status_pesanan='selesai'
+AND status_pembayaran='dibayar'
+AND status_pesanan <> 'dibatalkan'
 ");
+if (!$query || !$total) {
+    error_log('Excel report query failed: ' . mysqli_error($conn));
+    http_response_code(500);
+    exit('Laporan gagal diekspor. Silakan coba lagi.');
+}
 
 $totalPendapatan =
 mysqli_fetch_assoc($total);
+header("Content-Type: application/vnd.ms-excel");
+header("Content-Disposition: attachment; filename=Laporan_Kedai_Maung_Boba.xls");
 ?>
 
 <html>
@@ -44,28 +65,28 @@ mysqli_fetch_assoc($total);
 <table border="0">
 
 <tr>
-<td colspan="6" align="center">
+<td colspan="8" align="center">
 <h2>KEDAI MAUNG BOBA</h2>
 </td>
 </tr>
 
 <tr>
-<td colspan="6" align="center">
+<td colspan="8" align="center">
 Laporan Penjualan <?php echo $periode; ?>
 </td>
 </tr>
 
 <tr>
-<td colspan="6" align="center">
+<td colspan="8" align="center">
 Tanggal Cetak :
 <?php echo date('d-m-Y H:i'); ?>
 </td>
 </tr>
 
-<tr><td colspan="6"></td></tr>
+<tr><td colspan="8"></td></tr>
 
 <tr>
-<td colspan="4">
+<td colspan="6">
 <b>Total Pendapatan</b>
 </td>
 
@@ -76,7 +97,7 @@ Rp <?php echo number_format($totalPendapatan['total']); ?>
 </td>
 </tr>
 
-<tr><td colspan="6"></td></tr>
+<tr><td colspan="8"></td></tr>
 
 </table>
 
@@ -89,7 +110,9 @@ Rp <?php echo number_format($totalPendapatan['total']); ?>
 <th>Nama Pemesan</th>
 <th>Tanggal</th>
 <th>Total Harga</th>
-<th>Status</th>
+<th>Status Pesanan</th>
+<th>Metode Pembayaran</th>
+<th>Status Pembayaran</th>
 
 </tr>
 
@@ -138,6 +161,12 @@ $row['total_harga']
 <?php echo ucfirst(
 $row['status_pesanan']
 ); ?>
+</td>
+<td align="center">
+<?php echo strtoupper((string) $row['metode_pembayaran']); ?>
+</td>
+<td align="center">
+<?php echo htmlspecialchars(ucfirst(str_replace('_', ' ', (string) $row['status_pembayaran'])), ENT_QUOTES, 'UTF-8'); ?>
 </td>
 
 </tr>

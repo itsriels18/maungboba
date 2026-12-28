@@ -5,6 +5,7 @@ require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/../config/koneksi.php';
 require_once __DIR__ . '/report_period.php';
 
+$rupiahThousandsSeparator = strtolower((string) ($_SESSION['role'] ?? '')) === 'admin' ? '.' : ',';
 
 /* FILTER */
 
@@ -14,53 +15,109 @@ $where = $period['where'];
 $label = $period['label'];
 $tgl_awal = $period['start'];
 $tgl_akhir = $period['end'];
-$exportQuery = http_build_query(
-    $tgl_awal !== '' && $tgl_akhir !== ''
-        ? ['filter' => $filter, 'tgl_awal' => $tgl_awal, 'tgl_akhir' => $tgl_akhir]
-        : ['filter' => $filter]
-);
+$paymentStatusInput = $_GET['pembayaran'] ?? 'semua';
+$paymentStatus = is_string($paymentStatusInput) ? $paymentStatusInput : 'semua';
+$validPaymentStatuses = ['semua', 'dibayar', 'menunggu_verifikasi', 'perlu_refund', 'dikembalikan', 'dibatalkan'];
+if (!in_array($paymentStatus, $validPaymentStatuses, true)) {
+    $paymentStatus = 'semua';
+}
+$paymentMethodInput = $_GET['metode'] ?? 'semua';
+$paymentMethod = is_string($paymentMethodInput) ? $paymentMethodInput : 'semua';
+if (!in_array($paymentMethod, ['semua', 'cash', 'qris'], true)) {
+    $paymentMethod = 'semua';
+}
+$filterWhere = $where;
+$paymentSummaryWhere = $where;
+if ($paymentStatus !== 'semua') {
+    $filterWhere .= " AND status_pembayaran='" . mysqli_real_escape_string($conn, $paymentStatus) . "'";
+}
+if ($paymentMethod !== 'semua') {
+    $methodCondition = " AND metode_pembayaran='" . mysqli_real_escape_string($conn, $paymentMethod) . "'";
+    $filterWhere .= $methodCondition;
+    $paymentSummaryWhere .= $methodCondition;
+}
+$exportParams = ['filter' => $filter];
+if ($tgl_awal !== '' && $tgl_akhir !== '') {
+    $exportParams['tgl_awal'] = $tgl_awal;
+    $exportParams['tgl_akhir'] = $tgl_akhir;
+}
+if ($paymentStatus !== 'semua') {
+    $exportParams['pembayaran'] = $paymentStatus;
+}
+if ($paymentMethod !== 'semua') {
+    $exportParams['metode'] = $paymentMethod;
+}
+$exportQuery = http_build_query($exportParams);
+$reportQuery = static function (string $sql) use ($conn) {
+    $result = mysqli_query($conn, $sql);
+    if (!$result) {
+        error_log('Report query failed: ' . mysqli_error($conn));
+        http_response_code(500);
+        exit('Laporan gagal dimuat. Silakan coba lagi.');
+    }
+
+    return $result;
+};
 
 /* TOTAL PESANAN */
 
-$qPesanan = mysqli_query($conn,"
-SELECT *
-FROM pesanan
-WHERE $where
-");
+$qPesanan = $reportQuery("SELECT COUNT(*) AS total FROM pesanan WHERE $filterWhere");
+if (!$qPesanan) {
+    error_log('Report order-count query failed: ' . mysqli_error($conn));
+    http_response_code(500);
+    exit('Ringkasan laporan gagal dimuat.');
+}
+$totalPesanan = (int) (mysqli_fetch_assoc($qPesanan)['total'] ?? 0);
 
-$totalPesanan = mysqli_num_rows($qPesanan);
+$paymentSummary = mysqli_fetch_assoc($reportQuery("
+    SELECT
+        SUM(status_pembayaran = 'menunggu_verifikasi') AS menunggu,
+        SUM(status_pembayaran = 'perlu_refund') AS refund,
+        COALESCE(SUM(
+            CASE WHEN status_pembayaran = 'dibayar' AND status_pesanan <> 'dibatalkan'
+                 THEN diskon_harga ELSE 0 END
+        ), 0) AS total_diskon
+    FROM pesanan
+    WHERE $paymentSummaryWhere
+"));
+$pendingPayments = (int) ($paymentSummary['menunggu'] ?? 0);
+$pendingRefunds = (int) ($paymentSummary['refund'] ?? 0);
+$totalDiskon = (int) ($paymentSummary['total_diskon'] ?? 0);
 
-$pesananSelesai = mysqli_fetch_assoc(mysqli_query($conn, "
+$pesananSelesai = mysqli_fetch_assoc($reportQuery("
 SELECT COUNT(*) AS total
 FROM pesanan
-WHERE status_pesanan='selesai'
-AND $where
+WHERE status_pembayaran='dibayar'
+AND status_pesanan <> 'dibatalkan'
+AND $filterWhere
 "));
 $jumlahPesananSelesai = (int) ($pesananSelesai['total'] ?? 0);
 
 /* TOTAL PENDAPATAN */
 
 $totalPendapatan = mysqli_fetch_assoc(
-mysqli_query($conn,"
+$reportQuery("
 SELECT
 COALESCE(SUM(total_harga),0) AS total
 FROM pesanan
-WHERE status_pesanan='selesai'
-AND $where
+WHERE status_pembayaran='dibayar'
+AND status_pesanan <> 'dibatalkan'
+AND $filterWhere
 ")
 );
 
 /* TOTAL MENU */
 
 $totalMenu = mysqli_fetch_assoc(
-mysqli_query($conn,"
+$reportQuery("
 SELECT
 COALESCE(SUM(qty),0) AS total
 FROM detail_pesanan dp
 JOIN pesanan p
 ON dp.id_pesanan = p.id_pesanan
-WHERE p.status_pesanan='selesai'
-AND $where
+WHERE p.status_pembayaran='dibayar'
+AND p.status_pesanan <> 'dibatalkan'
+AND $filterWhere
 ")
 );
 
@@ -80,7 +137,7 @@ if($jumlahPesananSelesai > 0){
 /* MENU TERLARIS */
 /* SUDAH MENGIKUTI FILTER */
 
-$terlaris = mysqli_query($conn,"
+$terlaris = $reportQuery("
 SELECT
 menu.nama_menu,
 SUM(detail_pesanan.qty) AS total
@@ -89,8 +146,9 @@ JOIN menu
 ON detail_pesanan.id_menu = menu.id_menu
 JOIN pesanan
 ON detail_pesanan.id_pesanan = pesanan.id_pesanan
-WHERE pesanan.status_pesanan='selesai'
-AND $where
+WHERE pesanan.status_pembayaran='dibayar'
+AND pesanan.status_pesanan <> 'dibatalkan'
+AND $filterWhere
 GROUP BY detail_pesanan.id_menu
 ORDER BY total DESC
 LIMIT 5
@@ -100,12 +158,12 @@ LIMIT 5
 /* SUDAH MENGIKUTI FILTER */
 
 $jamRamai = mysqli_fetch_assoc(
-mysqli_query($conn,"
+$reportQuery("
 SELECT
 HOUR(tanggal) AS jam,
 COUNT(*) AS total
 FROM pesanan
-WHERE $where
+WHERE $filterWhere
 GROUP BY HOUR(tanggal)
 ORDER BY total DESC
 LIMIT 1
@@ -116,15 +174,14 @@ LIMIT 1
 
 if(!empty($tgl_awal) && !empty($tgl_akhir)){
 
-    $chart = mysqli_query($conn,"
+    $chart = $reportQuery("
     SELECT
     DATE(tanggal) AS label_chart,
     SUM(total_harga) AS total
     FROM pesanan
-    WHERE status_pesanan='selesai'
-    AND DATE(tanggal)
-    BETWEEN '$tgl_awal'
-    AND '$tgl_akhir'
+    WHERE status_pembayaran='dibayar'
+    AND status_pesanan <> 'dibatalkan'
+    AND $filterWhere
     GROUP BY DATE(tanggal)
     ORDER BY DATE(tanggal)
     ");
@@ -132,13 +189,14 @@ if(!empty($tgl_awal) && !empty($tgl_akhir)){
 }
 elseif($filter == 'hari'){
 
-    $chart = mysqli_query($conn,"
+    $chart = $reportQuery("
     SELECT
     HOUR(tanggal) AS label_chart,
     SUM(total_harga) AS total
     FROM pesanan
-    WHERE status_pesanan='selesai'
-    AND DATE(tanggal)=CURDATE()
+    WHERE status_pembayaran='dibayar'
+    AND status_pesanan <> 'dibatalkan'
+    AND $filterWhere
     GROUP BY HOUR(tanggal)
     ORDER BY HOUR(tanggal)
     ");
@@ -146,13 +204,14 @@ elseif($filter == 'hari'){
 }
 elseif($filter == 'minggu'){
 
-    $chart = mysqli_query($conn,"
+    $chart = $reportQuery("
     SELECT
     DAYNAME(tanggal) AS label_chart,
     SUM(total_harga) AS total
     FROM pesanan
-    WHERE status_pesanan='selesai'
-    AND YEARWEEK(tanggal,1)=YEARWEEK(CURDATE(),1)
+    WHERE status_pembayaran='dibayar'
+    AND status_pesanan <> 'dibatalkan'
+    AND $filterWhere
     GROUP BY DAY(tanggal)
     ORDER BY DAY(tanggal)
     ");
@@ -160,14 +219,14 @@ elseif($filter == 'minggu'){
 }
 elseif($filter == 'bulan'){
 
-    $chart = mysqli_query($conn,"
+    $chart = $reportQuery("
     SELECT
     DAY(tanggal) AS label_chart,
     SUM(total_harga) AS total
     FROM pesanan
-    WHERE status_pesanan='selesai'
-    AND MONTH(tanggal)=MONTH(CURDATE())
-    AND YEAR(tanggal)=YEAR(CURDATE())
+    WHERE status_pembayaran='dibayar'
+    AND status_pesanan <> 'dibatalkan'
+    AND $filterWhere
     GROUP BY DAY(tanggal)
     ORDER BY DAY(tanggal)
     ");
@@ -175,13 +234,14 @@ elseif($filter == 'bulan'){
 }
 else{
 
-    $chart = mysqli_query($conn,"
+    $chart = $reportQuery("
     SELECT
     MONTH(tanggal) AS label_chart,
     SUM(total_harga) AS total
     FROM pesanan
-    WHERE status_pesanan='selesai'
-    AND YEAR(tanggal)=YEAR(CURDATE())
+    WHERE status_pembayaran='dibayar'
+    AND status_pesanan <> 'dibatalkan'
+    AND $filterWhere
     GROUP BY MONTH(tanggal)
     ORDER BY MONTH(tanggal)
     ");
@@ -191,10 +251,10 @@ else{
 $jamData = [];
 $totalData = [];
 
-$detailLaporan = mysqli_query($conn,"
+$detailLaporan = $reportQuery("
 SELECT *
 FROM pesanan
-WHERE $where
+WHERE $filterWhere
 ORDER BY tanggal DESC
 ");
 
@@ -231,12 +291,13 @@ rel="stylesheet">
 <link
 rel="stylesheet"
 href="../assets/css/admin.css">
+<link rel="stylesheet" href="../assets/css/admin-theme.css?v=6">
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
 </head>
 
-<body>
+<body class="<?php echo strtolower((string) ($_SESSION['role'] ?? '')) === 'admin' ? 'admin-role' : ''; ?>">
 
 <!-- MAIN -->
 
@@ -282,12 +343,13 @@ Ringkasan laporan kedai Maung Boba
 
 <p>
 
-Kedai berjalan normal dan penjualan stabil hari ini
+Pendapatan hanya menghitung pesanan yang pembayarannya sudah terverifikasi.
 
 </p>
 
 </div>
 <form method="GET" class="filter-form">
+<input type="hidden" name="filter" value="<?php echo htmlspecialchars($filter, ENT_QUOTES, 'UTF-8'); ?>">
 
 <div class="date-group">
 
@@ -301,6 +363,22 @@ type="date"
 name="tgl_akhir"
 value="<?php echo htmlspecialchars($tgl_akhir, ENT_QUOTES, 'UTF-8'); ?>">
 
+</div>
+<div class="date-group">
+    <select name="pembayaran" aria-label="Filter status pembayaran">
+        <?php foreach ($validPaymentStatuses as $paymentOption) { ?>
+            <option value="<?= htmlspecialchars($paymentOption, ENT_QUOTES, 'UTF-8'); ?>" <?= $paymentStatus === $paymentOption ? 'selected' : ''; ?>>
+                <?= htmlspecialchars(ucfirst(str_replace('_', ' ', $paymentOption)), ENT_QUOTES, 'UTF-8'); ?>
+            </option>
+        <?php } ?>
+    </select>
+    <select name="metode" aria-label="Filter metode pembayaran">
+        <?php foreach (['semua', 'cash', 'qris'] as $methodOption) { ?>
+            <option value="<?= htmlspecialchars($methodOption, ENT_QUOTES, 'UTF-8'); ?>" <?= $paymentMethod === $methodOption ? 'selected' : ''; ?>>
+                <?= htmlspecialchars(strtoupper($methodOption), ENT_QUOTES, 'UTF-8'); ?>
+            </option>
+        <?php } ?>
+    </select>
 </div>
 
 <div class="filter-action">
@@ -348,7 +426,7 @@ Excel
 <div class="filter-tabs">
 
 <a
-href="?filter=hari"
+href="?<?php echo htmlspecialchars(http_build_query(['filter' => 'hari', 'pembayaran' => $paymentStatus, 'metode' => $paymentMethod]), ENT_QUOTES, 'UTF-8'); ?>"
 class="<?php
 echo $filter == 'hari'
 ? 'active-filter'
@@ -360,7 +438,7 @@ Hari Ini
 </a>
 
 <a
-href="?filter=minggu"
+href="?<?php echo htmlspecialchars(http_build_query(['filter' => 'minggu', 'pembayaran' => $paymentStatus, 'metode' => $paymentMethod]), ENT_QUOTES, 'UTF-8'); ?>"
 class="<?php
 echo $filter == 'minggu'
 ? 'active-filter'
@@ -372,7 +450,7 @@ Minggu Ini
 </a>
 
 <a
-href="?filter=bulan"
+href="?<?php echo htmlspecialchars(http_build_query(['filter' => 'bulan', 'pembayaran' => $paymentStatus, 'metode' => $paymentMethod]), ENT_QUOTES, 'UTF-8'); ?>"
 class="<?php
 echo $filter == 'bulan'
 ? 'active-filter'
@@ -384,7 +462,7 @@ Bulan Ini
 </a>
 
 <a
-href="?filter=tahun"
+href="?<?php echo htmlspecialchars(http_build_query(['filter' => 'tahun', 'pembayaran' => $paymentStatus, 'metode' => $paymentMethod]), ENT_QUOTES, 'UTF-8'); ?>"
 class="<?php
 echo $filter == 'tahun'
 ? 'active-filter'
@@ -409,7 +487,7 @@ Tahun Ini
 
 <h3>
 
-Rp<?php echo number_format($totalPendapatan['total'] ?? 0); ?>
+Rp <?php echo number_format((int) ($totalPendapatan['total'] ?? 0), 0, ',', $rupiahThousandsSeparator); ?>
 
 </h3>
 
@@ -447,10 +525,25 @@ echo $totalMenu['total'] ?? 0;
 
 <h3>
 
-Rp<?php echo number_format($rata); ?>
+Rp <?php echo number_format((int) round($rata), 0, ',', $rupiahThousandsSeparator); ?>
 
 </h3>
 
+</div>
+
+<div class="summary-card">
+<p>Total Diskon Voucher</p>
+<h3>Rp <?php echo number_format($totalDiskon, 0, ',', $rupiahThousandsSeparator); ?></h3>
+</div>
+
+<div class="summary-card waiting-card">
+<p>Menunggu Verifikasi</p>
+<h3><?php echo $pendingPayments; ?></h3>
+</div>
+
+<div class="summary-card waiting-card">
+<p>Perlu Refund</p>
+<h3><?php echo $pendingRefunds; ?></h3>
 </div>
 
 <div class="summary-card waiting-card">
@@ -508,6 +601,9 @@ Menu favorit pelanggan
 </div>
 
 <?php } ?>
+<?php if (strtolower((string) ($_SESSION['role'] ?? '')) === 'admin' && mysqli_num_rows($terlaris) === 0) { ?>
+<p class="admin-empty-note">Belum ada transaksi terverifikasi pada periode ini.</p>
+<?php } ?>
 
 </div>
 
@@ -557,9 +653,14 @@ Menu favorit pelanggan
 
 <th>Total</th>
 
-<th>Status</th>
+<th>Status Pesanan</th>
+<th>Status Pembayaran</th>
 
 </tr>
+
+<?php if (strtolower((string) ($_SESSION['role'] ?? '')) === 'admin' && mysqli_num_rows($detailLaporan) === 0) { ?>
+<tr><td colspan="6" class="text-center text-muted py-4">Tidak ada transaksi pada periode yang dipilih.</td></tr>
+<?php } ?>
 
 <?php while($d = mysqli_fetch_array($detailLaporan)){ ?>
 
@@ -583,17 +684,46 @@ strtotime($d['tanggal'])
 </td>
 
 <td>
-Rp<?php echo number_format($d['total_harga']); ?>
+Rp <?php echo number_format((int) $d['total_harga'], 0, ',', $rupiahThousandsSeparator); ?>
 </td>
 
 <td>
 
-<span class="status-selesai">
-
-<?php echo ucfirst($d['status_pesanan']); ?>
-
+<?php
+$reportOrderStatus = (string) $d['status_pesanan'];
+$orderStatusClasses = [
+    'menunggu' => 'is-waiting',
+    'diproses' => 'is-process',
+    'selesai' => 'is-active',
+    'dibatalkan' => 'is-inactive'
+];
+?>
+<span class="admin-status <?= $orderStatusClasses[$reportOrderStatus] ?? 'is-neutral'; ?>">
+    <?= htmlspecialchars(ucfirst($reportOrderStatus), ENT_QUOTES, 'UTF-8'); ?>
 </span>
 
+</td>
+<td>
+<?php
+$detailPaymentStatus = (string) ($d['status_pembayaran'] ?? 'menunggu_verifikasi');
+$paymentLabels = [
+    'menunggu_verifikasi' => 'Menunggu verifikasi',
+    'dibayar' => 'Dibayar',
+    'dibatalkan' => 'Dibatalkan',
+    'perlu_refund' => 'Perlu refund',
+    'dikembalikan' => 'Dikembalikan'
+];
+$paymentStatusClasses = [
+    'menunggu_verifikasi' => 'is-waiting',
+    'dibayar' => 'is-active',
+    'dibatalkan' => 'is-inactive',
+    'perlu_refund' => 'is-warning',
+    'dikembalikan' => 'is-active'
+];
+?>
+<span class="admin-status <?= $paymentStatusClasses[$detailPaymentStatus] ?? 'is-neutral'; ?>">
+    <?= htmlspecialchars($paymentLabels[$detailPaymentStatus] ?? 'Tidak diketahui', ENT_QUOTES, 'UTF-8'); ?>
+</span>
 </td>
 
 </tr>

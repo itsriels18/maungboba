@@ -1,6 +1,6 @@
 <?php
 
-session_start();
+require_once __DIR__ . '/../config/customer_session.php';
 
 // echo "<pre>";
 // print_r($_SESSION);
@@ -113,6 +113,26 @@ AND nama_menu LIKE '%".$search."%'
 
 $jumlah_promo = mysqli_num_rows($promo);
 
+$activeVouchersQuery = mysqli_query($conn, "
+    SELECT kode, tipe_diskon, nilai_diskon, minimal_belanja,
+           maksimal_diskon, berakhir_pada
+    FROM promo
+    WHERE aktif = 1
+      AND mulai_pada <= NOW()
+      AND berakhir_pada >= NOW()
+      AND (batas_penggunaan IS NULL OR jumlah_penggunaan < batas_penggunaan)
+    ORDER BY berakhir_pada ASC, id_promo DESC
+");
+if (!$activeVouchersQuery) {
+    error_log('Active customer voucher query failed: ' . mysqli_error($conn));
+    http_response_code(500);
+    exit('Daftar promo gagal dimuat. Silakan coba lagi.');
+}
+$activeVouchers = [];
+while ($voucher = mysqli_fetch_assoc($activeVouchersQuery)) {
+    $activeVouchers[] = $voucher;
+}
+
 $jumlah_keranjang = 0;
 if (isset($_SESSION['keranjang'])) {
     foreach ($_SESSION['keranjang'] as $cartItem) {
@@ -123,6 +143,7 @@ if (isset($_SESSION['keranjang'])) {
 $total_produk =
 $jumlah_minuman + $jumlah_makanan + $jumlah_promo;
 $statusPesanan = '';
+$statusPembayaran = '';
 
 if(isset($_SESSION['antrian'])){
 
@@ -130,7 +151,7 @@ $nomor =
 $_SESSION['antrian']['nomor'];
 
 $qStatus = mysqli_query($conn,"
-SELECT status_pesanan
+SELECT status_pesanan, status_pembayaran
 FROM pesanan
 WHERE id_pesanan='" . (int) $nomor . "'
 LIMIT 1
@@ -142,7 +163,12 @@ if($qStatus){
         unset($_SESSION['antrian']);
     } else {
         $statusPesanan = $dataStatus['status_pesanan'];
-        if ($statusPesanan === 'selesai') {
+        $statusPembayaran = $dataStatus['status_pembayaran'];
+        $_SESSION['antrian']['payment_status'] = $statusPembayaran;
+        if ($statusPesanan === 'dibatalkan') {
+            $_SESSION['order_cancelled_notice'] = true;
+            unset($_SESSION['antrian']);
+        } elseif ($statusPesanan === 'selesai') {
             unset($_SESSION['antrian']);
         }
     }
@@ -153,7 +179,11 @@ if($qStatus){
 }
 require_once __DIR__ . '/header.php';
 ?>
-
+<?php if (!empty($_SESSION['order_cancelled_notice'])) { unset($_SESSION['order_cancelled_notice']); ?>
+<div class="alert alert-warning m-3" role="alert">
+    Pesanan sebelumnya dibatalkan. Stok telah dikembalikan; silakan hubungi kasir jika pembayaran sudah diterima.
+</div>
+<?php } ?>
 
 <div class="mobile-navbar d-lg-none">
 
@@ -167,16 +197,13 @@ require_once __DIR__ . '/header.php';
 
 <button
 class="mobile-cart"
-onclick="
-document.getElementById('cart-area')
-.scrollIntoView({
-behavior:'smooth'
-});
-">
+type="button"
+aria-label="Lihat keranjang"
+data-cart-open>
 
 <i class="bi bi-cart3"></i>
 
-<span>
+<span class="cart-count-badge" id="mobileCartCountBadge" aria-live="polite" <?php echo $jumlah_keranjang < 1 ? 'hidden' : ''; ?>>
 <?php echo $jumlah_keranjang; ?>
 </span>
 
@@ -241,11 +268,18 @@ behavior:'smooth'
 
 </li>
 
+<li>
+<a href="#voucher-list" class="category-link">
+<i class="bi bi-ticket-perforated-fill"></i>
+<span>Voucher</span>
+</a>
+</li>
+
 <?php if($jumlah_promo > 0){ ?>
 <li>
 <a href="#promo" class="category-link">
 <i class="bi bi-tag-fill"></i>
-<span>Promo</span>
+<span>Menu Promo</span>
 </a>
 </li>
 <?php } ?>
@@ -308,6 +342,7 @@ Nikmati menu favorit terbaik hari ini
 
 <i class="bi bi-search"></i>
 
+<label class="visually-hidden" for="searchInput">Cari menu</label>
 <input
 type="text"
 name="search"
@@ -330,16 +365,13 @@ Cari
 
 <button
 class="cart-button"
-onclick="
-document.getElementById('cart-area')
-.scrollIntoView({
-behavior:'smooth'
-});
-">
+type="button"
+aria-label="Lihat keranjang"
+data-cart-open>
 
 <i class="bi bi-cart3"></i>
 
-<span>
+<span class="cart-count-badge" id="cartCountBadge" aria-live="polite" <?php echo $jumlah_keranjang < 1 ? 'hidden' : ''; ?>>
 <?php echo $jumlah_keranjang; ?>
 </span>
 
@@ -347,6 +379,18 @@ behavior:'smooth'
 
 </div>
 
+</div>
+
+<div class="queue-notice" role="status">
+    <i class="bi bi-info-circle" aria-hidden="true"></i>
+    <?php if (!isset($_SESSION['antrian'])) { ?>
+        <span>Nomor antrean belum tersedia. Nomor dibuat setelah checkout berhasil.</span>
+    <?php } else { ?>
+        <span>Pesanan Anda sudah dibuat.</span>
+        <a href="<?= strtolower((string) ($_SESSION['antrian']['payment_method'] ?? 'cash')) === 'qris' ? 'qris.php' : 'order_confirmation.php'; ?>">
+            Lihat konfirmasi pesanan
+        </a>
+    <?php } ?>
 </div>
 
 <div class="hero-banner"
@@ -367,6 +411,61 @@ Pesan langsung dari meja Anda tanpa antre.
 </div>
 
 </div>
+
+<section class="customer-voucher-section" id="voucher-list" aria-labelledby="voucherListTitle">
+    <div class="voucher-section-heading">
+        <div>
+            <h2 id="voucherListTitle">Promo tersedia</h2>
+            <p>Pilih voucher untuk mengisi kode promo di keranjang.</p>
+        </div>
+        <span class="voucher-count"><?= count($activeVouchers); ?> aktif</span>
+    </div>
+
+    <?php if (count($activeVouchers) === 0) { ?>
+        <div class="voucher-empty">
+            Belum ada kode promo aktif. Silakan cek kembali nanti.
+        </div>
+    <?php } else { ?>
+        <div class="voucher-grid">
+            <?php foreach ($activeVouchers as $voucher) {
+                $voucherIsPercent = $voucher['tipe_diskon'] === 'persen';
+                $voucherValue = (int) $voucher['nilai_diskon'];
+                $voucherMinimum = (int) $voucher['minimal_belanja'];
+                $voucherMaximum = (int) ($voucher['maksimal_diskon'] ?? 0);
+                $voucherEndDate = date('d/m/Y H:i', strtotime($voucher['berakhir_pada']));
+            ?>
+                <article class="voucher-card">
+                    <div class="voucher-card-heading">
+                        <span class="voucher-tag">Voucher</span>
+                        <strong>
+                            <?= $voucherIsPercent
+                                ? $voucherValue . '% OFF'
+                                : 'Rp ' . number_format($voucherValue, 0, ',', '.'); ?>
+                        </strong>
+                    </div>
+                    <?php if ($voucherMaximum > 0) { ?>
+                        <p class="voucher-cap">Maksimal potongan Rp <?= number_format($voucherMaximum, 0, ',', '.'); ?></p>
+                    <?php } ?>
+                    <div class="voucher-code-row">
+                        <code><?= htmlspecialchars(strtoupper((string) $voucher['kode']), ENT_QUOTES, 'UTF-8'); ?></code>
+                        <button
+                            type="button"
+                            class="voucher-use-button"
+                            data-use-voucher="<?= htmlspecialchars((string) $voucher['kode'], ENT_QUOTES, 'UTF-8'); ?>">
+                            Pakai voucher
+                        </button>
+                    </div>
+                    <p class="voucher-terms">
+                        Minimum belanja <?= $voucherMinimum > 0
+                            ? 'Rp ' . number_format($voucherMinimum, 0, ',', '.')
+                            : 'tanpa minimum'; ?>.
+                        Berlaku sampai <?= htmlspecialchars($voucherEndDate, ENT_QUOTES, 'UTF-8'); ?>.
+                    </p>
+                </article>
+            <?php } ?>
+        </div>
+    <?php } ?>
+</section>
 
 <div class="section-header mt-5"
 id="minuman">
@@ -429,6 +528,8 @@ Stok: <?php echo $d['stok']; ?>
 
 <button
 class="add-btn"
+type="button"
+aria-label="Tambah <?php echo htmlspecialchars($d['nama_menu'], ENT_QUOTES, 'UTF-8'); ?> ke keranjang"
 data-bs-toggle="modal"
 data-bs-target="#cartModal<?php echo $d['id_menu']; ?>">
 <i class="bi bi-plus-lg"></i>
@@ -533,6 +634,8 @@ Stok:
 
 <button
 class="add-btn"
+type="button"
+aria-label="Tambah <?php echo htmlspecialchars($m['nama_menu'], ENT_QUOTES, 'UTF-8'); ?> ke keranjang"
 data-bs-toggle="modal"
 data-bs-target="#foodModal<?php echo $m['id_menu']; ?>">
 
@@ -596,7 +699,7 @@ disabled>
 <h5>Rp <?php echo number_format($p['harga']); ?></h5>
 <?php if((int) $p['stok'] > 0 && (!isset($_SESSION['antrian']) || !in_array($statusPesanan, ['menunggu', 'diproses'], true))){ ?>
 <small class="text-success d-block mb-2">Stok: <?php echo (int) $p['stok']; ?></small>
-<button class="add-btn" data-bs-toggle="modal" data-bs-target="#promoModal<?php echo (int) $p['id_menu']; ?>"><i class="bi bi-plus-lg"></i></button>
+<button class="add-btn" type="button" aria-label="Tambah <?php echo htmlspecialchars($p['nama_menu'], ENT_QUOTES, 'UTF-8'); ?> ke keranjang" data-bs-toggle="modal" data-bs-target="#promoModal<?php echo (int) $p['id_menu']; ?>"><i class="bi bi-plus-lg"></i></button>
 <?php } else { ?>
 <small class="text-danger fw-bold d-block mb-2"><?php echo isset($_SESSION['antrian']) && in_array($statusPesanan, ['menunggu', 'diproses'], true) ? 'Pesanan Belum Selesai' : 'Stok Habis'; ?></small>
 <button class="add-btn disabled-btn" disabled><i class="bi bi-lock-fill"></i></button>
@@ -623,91 +726,23 @@ disabled>
 
 </div>
 
-<div class="rightbar">
-<!-- QUEUE -->
-
-<div class="queue-card">
-
-<div class="queue-head">
-
-<p>Nomor Antrian</p>
-
-<span class="queue-status">
-
-<?php
-echo isset($_SESSION['antrian'])
-? ucfirst($statusPesanan)
-: 'Belum Checkout';
-?>
-
-</span>
-
-</div>
-
-<h1 class="queue-number">
-
-<?php
-echo isset($_SESSION['antrian'])
-? sprintf('%03d',$_SESSION['antrian']['nomor'])
-: '---';
-?>
-
-</h1>
-
-<p class="queue-text">
-
-<?php if(isset($_SESSION['antrian'])){ ?>
-
-Pesanan atas nama
-
-<b>
-
-<?php echo htmlspecialchars($_SESSION['antrian']['nama'], ENT_QUOTES, 'UTF-8'); ?>
-
-</b>
-
-sedang diproses
-
-<?php } else { ?>
-
-Silahkan checkout untuk mendapatkan nomor antrian.
-
-<?php } ?>
-
-</p>
-
-<!-- <button
-class="btn btn-sm btn-dark mt-3 w-100"
-id="detailBtn"
-data-bs-toggle="modal"
-data-bs-target="#detailModal"
-style="
-display:
-<?php
-echo isset($_SESSION['antrian'])
-? 'block'
-: 'none';
-?>;
-">
-
-<i class="bi bi-receipt"></i>
-
-Lihat Detail Pesanan
-
-</button> -->
-
-</div>
-
-<div class="cart-card"
-id="cart-area">
+<div class="cart-drawer-backdrop" id="cartDrawerBackdrop" hidden></div>
+<aside class="cart-drawer" id="cartDrawer" role="dialog" aria-modal="true" aria-labelledby="cartDrawerTitle" aria-hidden="true" tabindex="-1">
+<div class="cart-card" id="cart-area">
 
 <div class="cart-head">
 
-<h5>Keranjang</h5>
+<div>
+    <h2 id="cartDrawerTitle">Keranjang</h2>
+    <p>Periksa pesanan sebelum checkout</p>
+</div>
 
-<span>
+<span class="drawer-cart-count" id="drawerCartCount">
 <?php echo $jumlah_keranjang; ?>
 </span>
+<button type="button" class="cart-drawer-close" data-cart-close aria-label="Tutup keranjang">
+    <i class="bi bi-x-lg" aria-hidden="true"></i>
+</button>
 
 </div>
 
@@ -730,10 +765,15 @@ $item['harga'] * $item['qty'];
 $total += $subtotal;
 ?>
 
-<div class="cart-item">
+<div
+class="cart-item"
+data-cart-item
+data-cart-key="<?php echo (int) $key; ?>"
+data-unit-price="<?php echo (int) $item['harga']; ?>">
 
 <img
-src="../assets/img/<?php echo rawurlencode(menuImageFile($item['gambar'], stripos($item['gambar'], 'burger') !== false ? 'Makanan' : '')); ?>">
+src="../assets/img/<?php echo rawurlencode(menuImageFile($item['gambar'], stripos($item['gambar'], 'burger') !== false ? 'Makanan' : '')); ?>"
+alt="<?php echo htmlspecialchars($item['nama_menu'], ENT_QUOTES, 'UTF-8'); ?>">
 
 <div class="cart-info">
 
@@ -748,6 +788,9 @@ src="../assets/img/<?php echo rawurlencode(menuImageFile($item['gambar'], stripo
 <p>
 Rp <?php echo number_format($item['harga']); ?>
 </p>
+<small class="cart-item-subtotal">
+Subtotal: Rp <?php echo number_format($subtotal); ?>
+</small>
 <?php if(!empty($item['catatan'])){ ?>
 
 <small class="text-secondary d-block mt-1">
@@ -773,6 +816,8 @@ Edit Catatan
 
 <button
 class="cart-qty-btn qty-update"
+type="button"
+aria-label="Kurangi jumlah <?php echo htmlspecialchars($item['nama_menu'], ENT_QUOTES, 'UTF-8'); ?>"
 data-key="<?php echo $key; ?>"
 data-aksi="minus">
 
@@ -788,6 +833,8 @@ data-aksi="minus">
 
 <button
 class="cart-qty-btn qty-update"
+type="button"
+aria-label="Tambah jumlah <?php echo htmlspecialchars($item['nama_menu'], ENT_QUOTES, 'UTF-8'); ?>"
 data-key="<?php echo $key; ?>"
 data-aksi="plus">
 
@@ -795,13 +842,15 @@ data-aksi="plus">
 
 </button>
 
-<a
-href="../process/hapus_keranjang.php?key=<?php echo $key; ?>"
-class="delete-cart">
+<button
+type="button"
+data-key="<?php echo (int) $key; ?>"
+class="delete-cart"
+aria-label="Hapus <?php echo htmlspecialchars($item['nama_menu'], ENT_QUOTES, 'UTF-8'); ?> dari keranjang">
 
 <i class="bi bi-trash3"></i>
 
-</a>
+</button>
 
 </div>
 
@@ -838,10 +887,12 @@ Rp <?php echo number_format($total); ?>
 
 <div class="mb-3 mt-3">
 
+<label class="form-label fw-bold" for="nama_pemesan">Nama pemesan</label>
 <input
 type="text"
 id="nama_pemesan"
 class="form-control"
+maxlength="100"
 placeholder="Nama Pemesan"
 value="<?php echo htmlspecialchars($_SESSION['nama_pemesan'] ?? '', ENT_QUOTES, 'UTF-8'); ?>">
 
@@ -861,6 +912,12 @@ value="<?php echo htmlspecialchars($_SESSION['nama_pemesan'] ?? '', ENT_QUOTES, 
                 QRIS
             </label>
         </div>
+</div>
+
+<div class="mb-3">
+    <input type="hidden" id="customerCsrfToken" value="<?php echo htmlspecialchars($_SESSION['_customer_csrf_token'], ENT_QUOTES, 'UTF-8'); ?>">
+    <label class="form-label fw-bold" for="kode_promo">Kode promo (opsional)</label>
+    <input type="text" id="kode_promo" class="form-control" maxlength="50" autocomplete="off">
 </div>
 
 <div class="subtotal-box total mt-2">
@@ -922,7 +979,8 @@ Keranjang perlu diperbarui
 <?php }else{ ?>
 <button
 class="btn checkout-btn active"
-id="checkoutBtn">
+id="checkoutBtn"
+type="button">
 
 
 Checkout
@@ -954,9 +1012,7 @@ Tambahkan menu favoritmu
 
 </div>
 
-</div>
-
-</div>
+</aside>
 <?php mysqli_data_seek($minuman,0); ?>
 
 <?php while($d = mysqli_fetch_array($minuman)){ ?>
@@ -1314,189 +1370,130 @@ unset($_SESSION['alert']);
 
 <?php } ?>
 
-<div class="modal fade" id="detailModal" tabindex="-1">
-
-    <div class="modal-dialog modal-dialog-centered">
-
-        <div class="modal-content border-0 rounded-4">
-
+<div class="modal fade" id="detailModal" tabindex="-1" aria-labelledby="detailModalTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg order-detail-dialog">
+        <div class="modal-content">
             <div class="modal-header">
-
-                <h5 class="modal-title">
-                    Detail Pesanan
-                </h5>
-
-                <button
-                    type="button"
-                    class="btn-close"
-                    data-bs-dismiss="modal">
-                </button>
-
+                <div>
+                    <h2 class="modal-title" id="detailModalTitle">Detail Pesanan</h2>
+                    <p class="order-detail-subtitle mb-0">Ringkasan pesanan dan pembayaran Anda</p>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Tutup detail pesanan"></button>
             </div>
 
             <div class="modal-body">
-
                 <div id="detailPesanan">
-
-                <?php if(isset($_SESSION['antrian'])){ ?>
-
-                    <div class="mb-3">
-
-                        <b>Nama Pemesan</b>
-                        <br>
-
-                        <?php
-                        echo htmlspecialchars($_SESSION['antrian']['nama'], ENT_QUOTES, 'UTF-8');
-                        ?>
-
-                    </div>
-
-                    <div class="mb-3">
-
-                        <b>Nomor Antrian</b>
-                        <br>
-
-                        <?php
-                        echo (int) $_SESSION['antrian']['nomor'];
-                        ?>
-
-                    </div>
-
-                    <div class="mb-3">
- 
-                        <b>Status</b>
-                        <br>
- 
-                        <span id="statusDetail">
-                            <?= ucfirst($statusPesanan); ?>
-                        </span>
- 
-                    </div>
- 
-                    <div class="mb-3">
- 
-                        <b>Metode Pembayaran</b>
-                        <br>
- 
-                        <span>
-                            <?php echo strtolower($_SESSION['antrian']['payment_method'] ?? '') === 'qris' ? 'QRIS' : 'Cash'; ?>
-                        </span>
- 
-                    </div>
- 
-                    <hr>
-
-                    <?php
-                    if(isset($_SESSION['antrian']['items'])){
-
-                        foreach($_SESSION['antrian']['items'] as $item){
-                    ?>
-
-                    <div class="detail-item">
-
-                        <div class="detail-left">
-
-                            <img
-                                src="../assets/img/<?php echo rawurlencode(menuImageFile($item['gambar'], stripos($item['gambar'], 'burger') !== false ? 'Makanan' : '')); ?>"
-                                style="
-                                width:55px;
-                                height:55px;
-                                object-fit:cover;
-                                border-radius:12px;
-                                ">
-
-                            <div class="detail-info">
-
-                                <b>
-                                    <?php
-                                    echo htmlspecialchars($item['nama_menu'], ENT_QUOTES, 'UTF-8');
-                                    ?>
-                                </b>
-
-                                <br>
-
-                                <small>
-                                    Qty:
-                                    <?php echo $item['qty']; ?>
-                                </small>
-
-                                <?php if(!empty($item['catatan'])){ ?>
-
-                                    <br>
-
-                                    <small class="text-secondary">
-
-                                        Catatan:
-                                        <?php
-                                        echo htmlspecialchars(
-                                            $item['catatan']
-                                        );
-                                        ?>
-
-                                    </small>
-
-                                <?php } ?>
-
+                <?php if (isset($_SESSION['antrian'])) {
+                    $orderItems = $_SESSION['antrian']['items'] ?? [];
+                    $orderStatusLabels = [
+                        'menunggu' => 'Menunggu',
+                        'diproses' => 'Sedang diproses',
+                        'selesai' => 'Selesai',
+                        'dibatalkan' => 'Dibatalkan'
+                    ];
+                    $orderStatusLabel = $orderStatusLabels[$statusPesanan] ?? ucfirst($statusPesanan);
+                    $paymentStatusLabel = $statusPembayaran === 'dibayar'
+                        ? 'Dibayar'
+                        : 'Menunggu verifikasi kasir';
+                    $paymentMethodLabel = strtolower($_SESSION['antrian']['payment_method'] ?? '') === 'qris'
+                        ? 'QRIS'
+                        : 'Tunai';
+                ?>
+                    <section class="order-detail-summary" aria-label="Informasi pesanan">
+                        <div class="order-detail-identity">
+                            <div class="order-detail-person">
+                                <span class="order-detail-icon"><i class="bi bi-person" aria-hidden="true"></i></span>
+                                <div>
+                                    <span class="order-detail-label">Nama pemesan</span>
+                                    <strong><?= htmlspecialchars($_SESSION['antrian']['nama'], ENT_QUOTES, 'UTF-8'); ?></strong>
+                                </div>
                             </div>
-
+                            <div class="order-detail-queue">
+                                <span>Nomor antrean</span>
+                                <strong><?= (int) $_SESSION['antrian']['nomor']; ?></strong>
+                            </div>
                         </div>
 
-                        <div class="detail-price">
+                        <div class="order-detail-status-grid">
+                            <div class="order-detail-meta">
+                                <span class="order-detail-icon"><i class="bi bi-receipt" aria-hidden="true"></i></span>
+                                <div>
+                                    <span class="order-detail-label">Status pesanan</span>
+                                    <strong id="statusDetail"><?= htmlspecialchars($orderStatusLabel, ENT_QUOTES, 'UTF-8'); ?></strong>
+                                </div>
+                            </div>
+                            <div class="order-detail-meta">
+                                <span class="order-detail-icon"><i class="bi bi-credit-card" aria-hidden="true"></i></span>
+                                <div>
+                                    <span class="order-detail-label">Status pembayaran</span>
+                                    <strong id="paymentStatusDetail"><?= htmlspecialchars($paymentStatusLabel, ENT_QUOTES, 'UTF-8'); ?></strong>
+                                </div>
+                            </div>
+                            <div class="order-detail-meta order-detail-method">
+                                <span class="order-detail-icon"><i class="bi bi-wallet2" aria-hidden="true"></i></span>
+                                <div>
+                                    <span class="order-detail-label">Metode pembayaran</span>
+                                    <strong><?= htmlspecialchars($paymentMethodLabel, ENT_QUOTES, 'UTF-8'); ?></strong>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
 
-                            Rp
-                            <?php
-                            echo number_format(
-                                $item['harga'] * $item['qty']
-                            );
-                            ?>
-
+                    <section class="order-detail-items-section" aria-labelledby="orderItemsTitle">
+                        <div class="order-detail-items-heading">
+                            <h3 id="orderItemsTitle">Item pesanan</h3>
+                            <span><?= count($orderItems); ?> item</span>
                         </div>
 
-                    </div>
-
-                    <?php
-                        }
-                    }
-                    ?>
-
-                    <hr>
+                        <?php if ($orderItems) { ?>
+                            <div class="order-detail-items">
+                            <?php foreach ($orderItems as $item) { ?>
+                                <article class="detail-item">
+                                    <div class="detail-left">
+                                        <img
+                                            src="../assets/img/<?= rawurlencode(menuImageFile($item['gambar'], stripos($item['gambar'], 'burger') !== false ? 'Makanan' : '')); ?>"
+                                            alt="<?= htmlspecialchars($item['nama_menu'], ENT_QUOTES, 'UTF-8'); ?>"
+                                            loading="lazy">
+                                        <div class="detail-info">
+                                            <strong><?= htmlspecialchars($item['nama_menu'], ENT_QUOTES, 'UTF-8'); ?></strong>
+                                            <span class="detail-quantity">Jumlah: <?= (int) $item['qty']; ?></span>
+                                            <?php if (!empty($item['catatan'])) { ?>
+                                                <span class="detail-note">
+                                                    <i class="bi bi-chat-left-text" aria-hidden="true"></i>
+                                                    <?= htmlspecialchars($item['catatan'], ENT_QUOTES, 'UTF-8'); ?>
+                                                </span>
+                                            <?php } ?>
+                                        </div>
+                                    </div>
+                                    <strong class="detail-price">
+                                        Rp <?= number_format((int) $item['harga'] * (int) $item['qty'], 0, ',', '.'); ?>
+                                    </strong>
+                                </article>
+                            <?php } ?>
+                            </div>
+                        <?php } else { ?>
+                            <p class="order-detail-no-items mb-0">Rincian item pesanan tidak tersedia.</p>
+                        <?php } ?>
+                    </section>
 
                     <div class="detail-total">
-
-                        <span>Total Pesanan</span>
-
-                        <h5>
-
-                            Rp
-
-                            <?php
-                            echo number_format(
-                                $_SESSION['antrian']['total']
-                            );
-                            ?>
-
-                        </h5>
-
+                        <div>
+                            <span>Total pembayaran</span>
+                            <small>Termasuk seluruh item pesanan</small>
+                        </div>
+                        <strong>Rp <?= number_format((int) $_SESSION['antrian']['total'], 0, ',', '.'); ?></strong>
                     </div>
-
-                <?php }else{ ?>
-
-                    <div class="text-center">
-
-                        Belum ada pesanan
-
+                <?php } else { ?>
+                    <div class="order-detail-empty">
+                        <i class="bi bi-receipt" aria-hidden="true"></i>
+                        <strong>Belum ada pesanan</strong>
+                        <span>Detail pesanan akan muncul setelah checkout berhasil.</span>
                     </div>
-
                 <?php } ?>
-
                 </div>
-
             </div>
-
         </div>
-
     </div>
-
 </div>
 
 <?php if(isset($_SESSION['antrian'])){ ?>
@@ -1547,6 +1544,7 @@ Edit Catatan
 action="../process/update_catatan.php"
 method="POST">
 
+<input type="hidden" name="_csrf_token" value="<?php echo htmlspecialchars($_SESSION['_customer_csrf_token'], ENT_QUOTES, 'UTF-8'); ?>">
 <input
 type="hidden"
 name="key"
@@ -1702,6 +1700,22 @@ function updateStatusUI(status){
 
 }
 
+function updatePaymentStatusUI(paymentStatus){
+
+    const labels = {
+        menunggu_verifikasi: 'Menunggu verifikasi kasir',
+        dibayar: 'Dibayar',
+        dibatalkan: 'Dibatalkan',
+        perlu_refund: 'Menunggu pengembalian dana',
+        dikembalikan: 'Dana dikembalikan'
+    };
+    const paymentStatusElement = document.getElementById('paymentStatusDetail');
+    if(paymentStatusElement && labels[paymentStatus]){
+        paymentStatusElement.textContent = labels[paymentStatus];
+    }
+
+}
+
 // Cek status realtime
 function cekStatusPesanan(){
 
@@ -1712,6 +1726,9 @@ function cekStatusPesanan(){
     .then(data => {
 
         let status = data.status;
+        if(data.payment_status){
+            updatePaymentStatusUI(data.payment_status);
+        }
 
         console.log(
             'Status Lama:',

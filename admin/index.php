@@ -3,58 +3,62 @@
 require_once __DIR__ . '/auth.php';
 
 require_once __DIR__ . '/../config/koneksi.php';
+$rupiahThousandsSeparator = strtolower((string) ($_SESSION['role'] ?? '')) === 'admin' ? '.' : ',';
+
+$runQuery = static function (string $sql, string $context) use ($conn) {
+    $result = mysqli_query($conn, $sql);
+    if (!$result) {
+        error_log($context . ': ' . mysqli_error($conn));
+        http_response_code(500);
+        exit('Dashboard gagal dimuat. Silakan coba lagi.');
+    }
+
+    return $result;
+};
 
 /* TOTAL PESANAN */
-$totalPesanan = mysqli_num_rows(
-mysqli_query($conn,"
-SELECT * FROM pesanan
-")
-);
+$summary = mysqli_fetch_assoc($runQuery("
+SELECT COUNT(*) AS total,
+       COUNT(DISTINCT nama_pemesan) AS pelanggan
+FROM pesanan
+WHERE 1=1
+", 'Dashboard order summary failed'));
+$totalPesanan = (int) ($summary['total'] ?? 0);
+$totalPelanggan = (int) ($summary['pelanggan'] ?? 0);
 
-/* PENDAPATAN */
-$qPendapatan = mysqli_query($conn,"
+/* PENDAPATAN TERVERIFIKASI */
+$qPendapatan = $runQuery("
 SELECT COALESCE(SUM(total_harga),0) as total
 FROM pesanan
 WHERE DATE(tanggal)=CURDATE()
-AND status_pesanan='selesai'
-");
-
+AND status_pembayaran='dibayar'
+AND status_pesanan <> 'dibatalkan'
+", 'Dashboard revenue query failed');
 $pendapatan = mysqli_fetch_assoc($qPendapatan);
 
-
 /* TOTAL MENU */
-$totalMenu = mysqli_num_rows(
-mysqli_query($conn,"
-SELECT * FROM menu
-")
-);
-
-/* TOTAL PELANGGAN */
-$totalPelanggan = mysqli_num_rows(
-mysqli_query($conn,"
-SELECT DISTINCT nama_pemesan
-FROM pesanan
-")
-);
+$menuCount = mysqli_fetch_assoc($runQuery('SELECT COUNT(*) AS total FROM menu', 'Dashboard menu-count query failed'));
+$totalMenu = (int) ($menuCount['total'] ?? 0);
 
 /* PESANAN TERBARU */
-$pesanan = mysqli_query($conn,"
+$pesanan = $runQuery("
 SELECT *
 FROM pesanan
 ORDER BY id_pesanan DESC
 LIMIT 3
-");
+", 'Dashboard latest orders query failed');
 /* GRAFIK PENJUALAN */
 
-$grafik = mysqli_query($conn,"
+$grafik = $runQuery("
 SELECT
 DATE(tanggal) as hari,
 COUNT(id_pesanan) as total
 FROM pesanan
+WHERE tanggal >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)
 GROUP BY DATE(tanggal)
 ORDER BY DATE(tanggal) DESC
 LIMIT 7
-");
+", 'Dashboard chart query failed');
 
 $label = [];
 $data = [];
@@ -99,10 +103,11 @@ rel="stylesheet">
 <link
 rel="stylesheet"
 href="../assets/css/admin.css">
+<link rel="stylesheet" href="../assets/css/admin-theme.css?v=6">
 
 </head>
 
-<body>
+<body class="<?php echo strtolower((string) ($_SESSION['role'] ?? '')) === 'admin' ? 'admin-role' : ''; ?>">
 
 
 
@@ -193,7 +198,10 @@ Selamat datang kembali,
 
 Rp<?php
 echo number_format(
-$pendapatan['total']
+$pendapatan['total'],
+0,
+',',
+$rupiahThousandsSeparator
 );
 ?>
 
@@ -287,6 +295,14 @@ Lihat Semua
 
 <div class="order-list">
 
+<?php if (strtolower((string) ($_SESSION['role'] ?? '')) === 'admin' && mysqli_num_rows($pesanan) === 0) { ?>
+<div class="empty-order">
+    <i class="bi bi-inbox" aria-hidden="true"></i>
+    <h3>Belum ada pesanan</h3>
+    <p>Pesanan terbaru akan muncul di sini.</p>
+</div>
+<?php } ?>
+
 <?php while($p = mysqli_fetch_array($pesanan)){ ?>
 
 <div class="order-card">
@@ -341,7 +357,7 @@ Pesanan
 
 <span>
 
-Rp<?php echo number_format($p['total_harga']); ?>
+Rp <?php echo number_format((int) $p['total_harga'], 0, ',', $rupiahThousandsSeparator); ?>
 
 </span>
 
@@ -375,6 +391,7 @@ strtotime($p['tanggal'])
 
 <div class="bottom-navbar">
 
+<?php if (in_array($_SESSION['role'], ['admin', 'kasir'], true)) { ?>
 <a
 href="index.php"
 class="active">
@@ -384,6 +401,7 @@ class="active">
 <span>Dashboard</span>
 
 </a>
+<?php } ?>
 
 <a href="pesanan.php">
 
@@ -393,6 +411,7 @@ class="active">
 
 </a>
 
+<?php if ($_SESSION['role'] === 'admin') { ?>
 <a href="menu.php">
 
 <i class="bi bi-cup-straw"></i>
@@ -400,7 +419,9 @@ class="active">
 <span>Menu</span>
 
 </a>
+<?php } ?>
 
+<?php if (in_array($_SESSION['role'], ['admin', 'kasir'], true)) { ?>
 <a href="laporan.php">
 
 <i class="bi bi-grid"></i>
@@ -408,6 +429,7 @@ class="active">
 <span>Lainnya</span>
 
 </a>
+<?php } ?>
 
 </div>
 

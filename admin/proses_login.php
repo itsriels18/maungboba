@@ -1,11 +1,24 @@
 <?php
 
-session_start();
+if (session_status() === PHP_SESSION_NONE) {
+    session_set_cookie_params([
+        'httponly' => true,
+        'secure' => !empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off',
+        'samesite' => 'Lax'
+    ]);
+    session_start();
+}
 
 require_once __DIR__ . '/../config/koneksi.php';
 
+$expectedToken = $_SESSION['_login_csrf_token'] ?? '';
+$submittedToken = $_POST['_csrf_token'] ?? '';
 if (
     $_SERVER['REQUEST_METHOD'] !== 'POST'
+    || !is_string($expectedToken)
+    || $expectedToken === ''
+    || !is_string($submittedToken)
+    || !hash_equals($expectedToken, $submittedToken)
     || !isset($_POST['username'], $_POST['password'])
     || !is_string($_POST['username'])
     || !is_string($_POST['password'])
@@ -52,7 +65,7 @@ $isLegacyHash = $userFound
     && preg_match('/^[a-f0-9]{32}$/i', $storedPassword) === 1;
 $passwordIsValid = $userFound
     && is_string($role)
-    && strtolower(trim($role)) === 'admin'
+    && in_array(strtolower(trim($role)), ['admin', 'kasir', 'dapur'], true)
     && (
     ($isLegacyHash && hash_equals(strtolower($storedPassword), md5($password)))
     || (!$isLegacyHash && password_verify($password, $storedPassword))
@@ -87,11 +100,12 @@ if ($isLegacyHash || password_needs_rehash($storedPassword, PASSWORD_DEFAULT)) {
 
 session_regenerate_id(true);
 unset($_SESSION['_csrf_token']);
+unset($_SESSION['_login_csrf_token']);
 $_SESSION['login'] = true;
 $_SESSION['id_user'] = $userId;
 $_SESSION['username'] = $storedUsername;
 $_SESSION['nama_lengkap'] = $fullName;
-$_SESSION['role'] = 'admin';
+$_SESSION['role'] = strtolower(trim($role));
 
-header('Location: index.php');
+header('Location: ' . ($_SESSION['role'] === 'dapur' ? 'pesanan.php' : 'index.php'));
 exit;

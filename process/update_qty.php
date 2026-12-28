@@ -1,17 +1,25 @@
 <?php
-session_start();
+require_once __DIR__ . '/../config/customer_session.php';
 
 require_once __DIR__ . '/../config/koneksi.php';
+
+if (
+    ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
+    || !customerCsrfIsValid()
+) {
+    http_response_code(403);
+    exit('Permintaan tidak valid. Muat ulang halaman.');
+}
 
 /* ======================
 VALIDASI PARAMETER
 ====================== */
 
-if(
-!isset($_GET['key'])
-||
-!isset($_GET['aksi'])
-){
+if (
+    !isset($_POST['key'])
+    || !isset($_POST['aksi'])
+    || !is_string($_POST['aksi'])
+) {
 
     header(
     "Location: ../customer/index.php"
@@ -20,10 +28,12 @@ if(
     exit;
 }
 
-$key = filter_var($_GET['key'], FILTER_VALIDATE_INT);
+$key = is_string($_POST['key']) || is_int($_POST['key'])
+    ? filter_var($_POST['key'], FILTER_VALIDATE_INT)
+    : false;
 $key = $key === false ? -1 : $key;
 
-$aksi = $_GET['aksi'];
+$aksi = $_POST['aksi'];
 
 /* ======================
 VALIDASI AKSI

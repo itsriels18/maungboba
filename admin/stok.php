@@ -78,10 +78,11 @@ rel="stylesheet">
 <link
 rel="stylesheet"
 href="../assets/css/admin.css">
+<link rel="stylesheet" href="../assets/css/admin-theme.css?v=6">
 
 </head>
 
-<body>
+<body class="admin-role">
 
 
 <!-- MAIN -->
@@ -236,7 +237,7 @@ onerror="this.src='../assets/img/no-image.png'">
 <h4>
 
 <?php
-echo $s['nama_menu'];
+echo htmlspecialchars($s['nama_menu'], ENT_QUOTES, 'UTF-8');
 ?>
 
 </h4>
@@ -244,7 +245,7 @@ echo $s['nama_menu'];
 <span>
 
 <?php
-echo $s['nama_kategori'];
+echo htmlspecialchars($s['nama_kategori'], ENT_QUOTES, 'UTF-8');
 ?>
 
 </span>

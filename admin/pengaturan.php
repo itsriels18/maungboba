@@ -29,6 +29,7 @@ $foto = !empty($user['foto'])
 
 <title>Pengaturan Profil Admin</title>
 
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
 <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
 
@@ -52,9 +53,12 @@ body{
     box-shadow:0 4px 10px rgba(0,0,0,.15);
 }
 </style>
+<link href="../assets/css/admin.css" rel="stylesheet">
+<link href="../assets/css/admin-theme.css?v=6" rel="stylesheet">
 
 </head>
-<body>
+<body class="admin-standalone admin-role">
+<?php $adminPageTitle = 'Pengaturan Profil'; $adminPageIcon = 'bi-gear-fill'; include __DIR__ . '/layout/standalone_start.php'; ?>
 
 <div class="container py-5">
 
@@ -203,5 +207,6 @@ if(isset($_GET['error'])){
 
 </div>
 
+<?php include __DIR__ . '/layout/standalone_end.php'; ?>
 </body>
 </html>

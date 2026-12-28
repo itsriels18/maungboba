@@ -1,12 +1,23 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) {
+    session_set_cookie_params([
+        'httponly' => true,
+        'secure' => !empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off',
+        'samesite' => 'Lax'
+    ]);
+    session_start();
+}
+
+if (!is_string($_SESSION['_login_csrf_token'] ?? null) || $_SESSION['_login_csrf_token'] === '') {
+    $_SESSION['_login_csrf_token'] = bin2hex(random_bytes(32));
+}
 
 if(
     ($_SESSION['login'] ?? false) === true
     && is_string($_SESSION['role'] ?? null)
-    && strtolower(trim($_SESSION['role'])) === 'admin'
+    && in_array(strtolower(trim($_SESSION['role'])), ['admin', 'kasir', 'dapur'], true)
 ){
-    header("Location: index.php");
+    header('Location: ' . (strtolower(trim($_SESSION['role'])) === 'dapur' ? 'pesanan.php' : 'index.php'));
     exit;
 }
 ?>
@@ -37,7 +48,7 @@ body{
 min-height:100vh;
 background:#f8f6f3;
 display:flex;
-overflow:hidden;
+overflow-x:hidden;
 }
 
 /* =========================
@@ -59,11 +70,48 @@ position:absolute;
 inset:0;
 
 background:
-linear-gradient(
-90deg,
-rgba(0,0,0,.15),
-rgba(0,0,0,.05)
-);
+linear-gradient(180deg,rgba(25,16,11,.05) 20%,rgba(25,16,11,.82) 100%);
+}
+
+.login-brand{
+position:absolute;
+left:clamp(28px,6vw,88px);
+right:clamp(28px,5vw,72px);
+bottom:clamp(36px,7vh,80px);
+z-index:1;
+color:#fff;
+}
+
+.login-brand span{
+display:inline-flex;
+align-items:center;
+gap:8px;
+padding:8px 12px;
+border:1px solid rgba(255,255,255,.25);
+border-radius:999px;
+background:rgba(255,255,255,.12);
+font-size:11px;
+font-weight:700;
+letter-spacing:.08em;
+text-transform:uppercase;
+backdrop-filter:blur(8px);
+}
+
+.login-brand h1{
+margin:18px 0 10px;
+color:#fff;
+font-size:clamp(32px,4vw,54px);
+font-weight:800;
+line-height:1.08;
+letter-spacing:-1.5px;
+}
+
+.login-brand p{
+max-width:400px;
+margin:0;
+color:rgba(255,255,255,.82);
+font-size:15px;
+line-height:1.7;
 }
 
 /* =========================
@@ -85,12 +133,13 @@ max-width:500px;
 
 background:white;
 
-padding:40px;
+padding:clamp(28px,4vw,46px);
 
-border-radius:28px;
+border:1px solid rgba(92,56,34,.08);
+border-radius:24px;
 
 box-shadow:
-0 20px 50px rgba(0,0,0,.08);
+0 24px 70px rgba(43,26,18,.12);
 }
 
 .login-card h2{
@@ -145,13 +194,13 @@ color:#999;
 
 .input-box input{
 width:100%;
-height:58px;
+height:54px;
 
-background:#fafafa;
+background:#fcfbfa;
 
-border:2px solid #ececec;
+border:1px solid #e8dfd8;
 
-border-radius:16px;
+border-radius:12px;
 
 padding-left:50px;
 padding-right:50px;
@@ -167,6 +216,12 @@ border-color:#a66b42;
 
 box-shadow:
 0 0 0 4px rgba(166,107,66,.12);
+}
+
+.input-box input:focus-visible,
+.btn-login:focus-visible{
+outline:3px solid rgba(166,107,66,.32);
+outline-offset:2px;
 }
 
 .login-options{
@@ -200,10 +255,10 @@ text-decoration:underline;
 
 .btn-login{
 width:100%;
-height:58px;
+height:54px;
 
 border:none;
-border-radius:16px;
+border-radius:12px;
 
 background:
 linear-gradient(
@@ -274,8 +329,13 @@ max-width:500px;
 
 @media(max-width:576px){
 
+body{
+align-items:flex-start;
+}
+
 .login-right{
 padding:15px;
+min-height:100vh;
 }
 
 .login-card{
@@ -296,17 +356,37 @@ flex-wrap:wrap;
 gap:10px;
 }
 
+.login-brand{
+left:24px;
+right:24px;
+bottom:30px;
+}
+
+.login-brand h1{
+font-size:30px;
+}
+
+.login-brand p{
+font-size:13px;
+}
+
 }
 
 </style>
+<link rel="stylesheet" href="../assets/css/admin-theme.css?v=6">
 
 </head>
 
-<body>
+<body class="admin-login">
 
 <div class="login-left">
 
 <div class="overlay"></div>
+<div class="login-brand">
+    <span><i class="bi bi-cup-hot-fill"></i> Sistem Operasional</span>
+    <h1>Kedai Maung Boba</h1>
+    <p>Kelola pesanan, menu, stok, dan layanan pelanggan dalam satu tempat.</p>
+</div>
 
 </div>
 
@@ -314,7 +394,7 @@ gap:10px;
 
 <div class="login-card">
 
-<h2>Login</h2>
+<h2>Selamat datang</h2>
 
 <p class="subtitle">
 Masukkan username dan password untuk melanjutkan.
@@ -329,10 +409,11 @@ Username atau Password Salah
 <?php } ?>
 
 <form action="proses_login.php" method="POST">
+<input type="hidden" name="_csrf_token" value="<?php echo htmlspecialchars($_SESSION['_login_csrf_token'], ENT_QUOTES, 'UTF-8'); ?>">
 
 <div class="form-group">
 
-<label>Username</label>
+<label for="username">Username</label>
 
 <div class="input-box">
 
@@ -340,8 +421,10 @@ Username atau Password Salah
 
 <input
 type="text"
+id="username"
 name="username"
 placeholder="Masukkan username"
+autocomplete="username"
 required>
 
 </div>
@@ -350,7 +433,7 @@ required>
 
 <div class="form-group">
 
-<label>Password</label>
+<label for="password">Password</label>
 
 <div class="input-box">
 
@@ -360,6 +443,7 @@ required>
 type="password"
 id="password"
 name="password"
+autocomplete="current-password"
 placeholder="Masukkan password"
 required>
 

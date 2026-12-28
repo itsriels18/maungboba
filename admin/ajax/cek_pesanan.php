@@ -3,18 +3,17 @@
 session_start();
 header('Content-Type: application/json');
 
+require_once __DIR__ . '/../auth.php';
+require_once __DIR__ . '/../../config/koneksi.php';
+
 if (
-    ($_SESSION['login'] ?? false) !== true
-    || !is_string($_SESSION['role'] ?? null)
-    || strtolower(trim($_SESSION['role'])) !== 'admin'
+    !adminIsAuthenticated()
+    || !in_array(strtolower(trim((string) ($_SESSION['role'] ?? ''))), ['admin', 'kasir', 'dapur'], true)
 ) {
     http_response_code(401);
     echo json_encode(['error' => 'Unauthorized']);
     exit;
 }
-
-require_once __DIR__ . '/../auth.php';
-require_once __DIR__ . '/../../config/koneksi.php';
 
 $q = mysqli_query($conn, "
     SELECT COALESCE(MAX(id_pesanan), 0) AS latest_id

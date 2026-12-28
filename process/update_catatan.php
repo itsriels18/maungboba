@@ -1,5 +1,13 @@
 <?php
-session_start();
+require_once __DIR__ . '/../config/customer_session.php';
+
+if (
+    ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
+    || !customerCsrfIsValid()
+) {
+    http_response_code(403);
+    exit('Permintaan tidak valid. Muat ulang halaman.');
+}
 
 /* ======================
 VALIDASI INPUT

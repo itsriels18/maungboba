@@ -62,10 +62,11 @@ rel="stylesheet">
 <link
 rel="stylesheet"
 href="../assets/css/admin.css">
+<link rel="stylesheet" href="../assets/css/admin-theme.css?v=6">
 
 </head>
 
-<body>
+<body class="admin-role">
 
 <!-- MAIN -->
 
@@ -300,7 +301,7 @@ Stok Menipis
 <div class="menu-price">
 
 Rp<?php
-echo number_format($m['harga']);
+echo number_format((int) $m['harga'], 0, ',', '.');
 ?>
 
 </div>

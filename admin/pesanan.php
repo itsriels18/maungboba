@@ -4,58 +4,49 @@ require_once __DIR__ . '/auth.php';
 
 require_once __DIR__ . '/../config/koneksi.php';
 require_once __DIR__ . '/../config/menu_image.php';
+$rupiahThousandsSeparator = strtolower((string) ($_SESSION['role'] ?? '')) === 'admin' ? '.' : ',';
 
 
 
-/* SEARCH */
-
+/* FILTER */
 $cariInput = $_GET['cari'] ?? '';
-$cari = mysqli_real_escape_string(
-$conn,
-is_string($cariInput) ? $cariInput : ''
-);
-$status =
-isset($_GET['status'])
-? $_GET['status']
-: 'semua';
-$validStatuses = ['semua', 'menunggu', 'diproses', 'selesai'];
+$cari = is_string($cariInput) ? trim($cariInput) : '';
+$cariEscaped = mysqli_real_escape_string($conn, $cari);
+$statusInput = $_GET['status'] ?? 'semua';
+$status = is_string($statusInput) ? $statusInput : 'semua';
+$validStatuses = ['semua', 'menunggu', 'diproses', 'selesai', 'dibatalkan'];
 if (!in_array($status, $validStatuses, true)) {
     $status = 'semua';
 }
+$paymentInput = $_GET['pembayaran'] ?? 'semua';
+$paymentFilter = is_string($paymentInput) ? $paymentInput : 'semua';
+$validPaymentFilters = ['semua', 'menunggu_verifikasi', 'dibayar', 'perlu_refund', 'dikembalikan', 'dibatalkan'];
+if (!in_array($paymentFilter, $validPaymentFilters, true)) {
+    $paymentFilter = 'semua';
+}
 
-/* DATA PESANAN */
-/* SUMMARY */
+$pageSize = 15;
+$pageInput = filter_var($_GET['halaman'] ?? 1, FILTER_VALIDATE_INT);
+$currentPage = $pageInput === false || $pageInput < 1 ? 1 : $pageInput;
+$offset = ($currentPage - 1) * $pageSize;
 
-$totalSemua = mysqli_num_rows(
-mysqli_query($conn,"
-SELECT *
-FROM pesanan
-")
-);
-
-$totalMenunggu = mysqli_num_rows(
-mysqli_query($conn,"
-SELECT *
-FROM pesanan
-WHERE status_pesanan='menunggu'
-")
-);
-
-$totalDiproses = mysqli_num_rows(
-mysqli_query($conn,"
-SELECT *
-FROM pesanan
-WHERE status_pesanan='diproses'
-")
-);
-
-$totalSelesai = mysqli_num_rows(
-mysqli_query($conn,"
-SELECT *
-FROM pesanan
-WHERE status_pesanan='selesai'
-")
-);
+$summaryQuery = mysqli_query($conn, "
+    SELECT COUNT(*) AS total,
+        SUM(status_pesanan = 'menunggu') AS menunggu,
+        SUM(status_pesanan = 'diproses') AS diproses,
+        SUM(status_pesanan = 'selesai') AS selesai
+    FROM pesanan
+");
+if (!$summaryQuery) {
+    error_log('Order summary query failed: ' . mysqli_error($conn));
+    http_response_code(500);
+    exit('Ringkasan pesanan gagal dimuat.');
+}
+$summary = mysqli_fetch_assoc($summaryQuery);
+$totalSemua = (int) ($summary['total'] ?? 0);
+$totalMenunggu = (int) ($summary['menunggu'] ?? 0);
+$totalDiproses = (int) ($summary['diproses'] ?? 0);
+$totalSelesai = (int) ($summary['selesai'] ?? 0);
 
 $latestPesananQuery = mysqli_query($conn, "
 SELECT COALESCE(MAX(id_pesanan), 0) AS latest_id
@@ -68,27 +59,71 @@ if (!$latestPesananQuery) {
 $latestPesananData = mysqli_fetch_assoc($latestPesananQuery);
 $latestPesananId = (int) ($latestPesananData['latest_id'] ?? 0);
 
-$where = "
-(
-nama_pemesan LIKE '%$cari%'
-OR id_pesanan LIKE '%$cari%'
-)
-";
-
-if($status != 'semua'){
-
-$where .= "
-AND status_pesanan='$status'
-";
-
+$where = "(nama_pemesan LIKE '%$cariEscaped%' OR id_pesanan LIKE '%$cariEscaped%')";
+if ($status !== 'semua') {
+    $where .= " AND status_pesanan='" . mysqli_real_escape_string($conn, $status) . "'";
+}
+if ($paymentFilter !== 'semua') {
+    $where .= " AND status_pembayaran='" . mysqli_real_escape_string($conn, $paymentFilter) . "'";
 }
 
-$pesanan = mysqli_query($conn,"
-SELECT *
-FROM pesanan
-WHERE $where
-ORDER BY id_pesanan DESC
+$countQuery = mysqli_query($conn, "SELECT COUNT(*) AS total FROM pesanan WHERE $where");
+if (!$countQuery) {
+    error_log('Order count query failed: ' . mysqli_error($conn));
+    http_response_code(500);
+    exit('Jumlah pesanan gagal dimuat.');
+}
+$totalFiltered = (int) (mysqli_fetch_assoc($countQuery)['total'] ?? 0);
+$totalPages = max(1, (int) ceil($totalFiltered / $pageSize));
+$currentPage = min($currentPage, $totalPages);
+$offset = ($currentPage - 1) * $pageSize;
+
+$ordersQuery = mysqli_query($conn, "
+    SELECT *
+    FROM pesanan
+    WHERE $where
+    ORDER BY id_pesanan DESC
+    LIMIT $pageSize OFFSET $offset
 ");
+if (!$ordersQuery) {
+    error_log('Order list query failed: ' . mysqli_error($conn));
+    http_response_code(500);
+    exit('Daftar pesanan gagal dimuat.');
+}
+
+$pesanan = [];
+$orderIds = [];
+while ($orderRow = mysqli_fetch_assoc($ordersQuery)) {
+    $pesanan[] = $orderRow;
+    $orderIds[] = (int) $orderRow['id_pesanan'];
+}
+
+$detailByOrder = [];
+$itemCountByOrder = [];
+$orderErrorMessage = is_string($_SESSION['order_error_message'] ?? null)
+    ? $_SESSION['order_error_message']
+    : '';
+unset($_SESSION['order_error_message']);
+if (count($orderIds) > 0) {
+    $idList = implode(',', $orderIds);
+    $detailQuery = mysqli_query($conn, "
+        SELECT dp.id_pesanan, dp.qty, dp.subtotal, dp.catatan, m.nama_menu, m.gambar
+        FROM detail_pesanan dp
+        JOIN menu m ON dp.id_menu = m.id_menu
+        WHERE dp.id_pesanan IN ($idList)
+        ORDER BY dp.id_pesanan
+    ");
+    if (!$detailQuery) {
+        error_log('Order detail batch query failed: ' . mysqli_error($conn));
+        http_response_code(500);
+        exit('Detail pesanan gagal dimuat.');
+    }
+    while ($detailRow = mysqli_fetch_assoc($detailQuery)) {
+        $detailOrderId = (int) $detailRow['id_pesanan'];
+        $detailByOrder[$detailOrderId][] = $detailRow;
+        $itemCountByOrder[$detailOrderId] = ($itemCountByOrder[$detailOrderId] ?? 0) + (int) $detailRow['qty'];
+    }
+}
 ?>
 
 <!DOCTYPE html>
@@ -115,11 +150,12 @@ rel="stylesheet">
 <link
 rel="stylesheet"
 href="../assets/css/admin.css">
+<link rel="stylesheet" href="../assets/css/admin-theme.css?v=6">
 
 </head>
 
 
-<body>
+<body class="<?php echo strtolower((string) ($_SESSION['role'] ?? '')) === 'admin' ? 'admin-role' : ''; ?>">
 
 <!-- MAIN -->
 
@@ -167,6 +203,11 @@ Kelola seluruh pesanan pelanggan
 </p>
 
 </div>
+<?php if ($orderErrorMessage !== '') { ?>
+<div class="alert alert-danger" role="alert">
+    <?= htmlspecialchars($orderErrorMessage, ENT_QUOTES, 'UTF-8'); ?>
+</div>
+<?php } ?>
 <div class="summary-grid">
 
 <div class="summary-card">
@@ -266,16 +307,31 @@ class="<?php echo $status=='selesai' ? 'active-filter' : ''; ?>">
 Selesai
 
 </a>
+<a href="?status=dibatalkan" class="<?php echo $status=='dibatalkan' ? 'active-filter' : ''; ?>">
+Dibatalkan
+</a>
 
 </div>
 
 </div>
+<form method="GET" class="d-flex gap-2 my-3">
+    <input type="hidden" name="cari" value="<?php echo htmlspecialchars($cari, ENT_QUOTES, 'UTF-8'); ?>">
+    <input type="hidden" name="status" value="<?php echo htmlspecialchars($status, ENT_QUOTES, 'UTF-8'); ?>">
+    <label class="visually-hidden" for="paymentFilter">Filter pembayaran</label>
+    <select class="form-select" id="paymentFilter" name="pembayaran" onchange="this.form.submit()">
+        <?php foreach ($validPaymentFilters as $filterOption) { ?>
+            <option value="<?= htmlspecialchars($filterOption, ENT_QUOTES, 'UTF-8'); ?>" <?= $paymentFilter === $filterOption ? 'selected' : ''; ?>>
+                <?= htmlspecialchars(ucfirst(str_replace('_', ' ', $filterOption)), ENT_QUOTES, 'UTF-8'); ?>
+            </option>
+        <?php } ?>
+    </select>
+</form>
 <!-- ORDER -->
 
 <div class="order-list" id="orderList">
 
 <?php
-if(mysqli_num_rows($pesanan) == 0){
+if(count($pesanan) === 0){
 ?>
 <div class="empty-order">
 <i class="bi bi-inbox"></i>
@@ -286,7 +342,7 @@ if(mysqli_num_rows($pesanan) == 0){
 }
 ?>
 
-<?php while($p = mysqli_fetch_array($pesanan)){ ?>
+<?php foreach($pesanan as $p){ ?>
 
 <div class="order-card">
 
@@ -311,6 +367,9 @@ $class = 'process';
 if($p['status_pesanan'] == 'selesai'){
 $class = 'done';
 }
+if($p['status_pesanan'] == 'dibatalkan'){
+$class = 'cancelled';
+}
 
 ?>
 
@@ -334,13 +393,26 @@ $p['status_pesanan']
 
 <div class="order-total">
 
-Rp<?php
+Rp <?php
 echo number_format(
-$p['total_harga']
+$p['total_harga'],
+0,
+',',
+$rupiahThousandsSeparator
 );
 ?>
 
 </div>
+<?php if ((int) ($p['diskon_harga'] ?? 0) > 0) { ?>
+<div class="order-detail">
+    <span>Subtotal sebelum diskon</span>
+    <span>Rp <?= number_format((int) $p['subtotal_harga'], 0, ',', $rupiahThousandsSeparator); ?></span>
+</div>
+<div class="order-detail">
+    <span>Diskon voucher <?= htmlspecialchars((string) ($p['kode_promo'] ?? ''), ENT_QUOTES, 'UTF-8'); ?></span>
+    <span>- Rp <?= number_format((int) $p['diskon_harga'], 0, ',', $rupiahThousandsSeparator); ?></span>
+</div>
+<?php } ?>
 
 <div class="order-detail">
 
@@ -378,30 +450,36 @@ if($method === 'qris'){
 
 </div>
 
+<div class="order-detail">
+    <span>Pembayaran</span>
+    <span>
+        <?php
+        $paymentLabels = [
+            'menunggu_verifikasi' => 'Menunggu verifikasi',
+            'dibayar' => 'Dibayar',
+            'dibatalkan' => 'Dibatalkan',
+            'perlu_refund' => 'Perlu pengembalian dana',
+            'dikembalikan' => 'Dana dikembalikan'
+        ];
+        $paymentStatusClasses = [
+            'menunggu_verifikasi' => 'is-waiting',
+            'dibayar' => 'is-active',
+            'dibatalkan' => 'is-inactive',
+            'perlu_refund' => 'is-warning',
+            'dikembalikan' => 'is-active'
+        ];
+        $orderPaymentStatus = (string) ($p['status_pembayaran'] ?? 'menunggu_verifikasi');
+        ?>
+        <span class="admin-status <?= $paymentStatusClasses[$orderPaymentStatus] ?? 'is-neutral'; ?>">
+            <?= htmlspecialchars($paymentLabels[$orderPaymentStatus] ?? 'Tidak diketahui', ENT_QUOTES, 'UTF-8'); ?>
+        </span>
+    </span>
+</div>
+
 <?php
-
-$detail = mysqli_query($conn,"
-SELECT *
-FROM detail_pesanan dp
-JOIN menu m
-ON dp.id_menu = m.id_menu
-WHERE dp.id_pesanan='".$p['id_pesanan']."'
-");
-
-?>
-<?php
-
-$totalItem = mysqli_num_rows($detail);
-$itemCountQuery = mysqli_query($conn, "
-SELECT COALESCE(SUM(qty), 0) AS total
-FROM detail_pesanan
-WHERE id_pesanan='" . (int) $p['id_pesanan'] . "'
-");
-if($itemCountQuery){
-    $itemCount = mysqli_fetch_assoc($itemCountQuery);
-    $totalItem = (int) ($itemCount['total'] ?? 0);
-}
-
+$orderId = (int) $p['id_pesanan'];
+$orderDetails = $detailByOrder[$orderId] ?? [];
+$totalItem = (int) ($itemCountByOrder[$orderId] ?? 0);
 ?>
 
 <div class="order-detail">
@@ -417,7 +495,7 @@ if($itemCountQuery){
 </div>
 <div class="order-items">
 
-<?php while($d = mysqli_fetch_array($detail)){ ?>
+<?php foreach($orderDetails as $d){ ?>
 
 <div class="item-row">
 
@@ -460,9 +538,12 @@ echo $d['qty'];
 
 <div class="item-price">
 
-Rp<?php
+Rp <?php
 echo number_format(
-$d['subtotal']
+$d['subtotal'],
+0,
+',',
+$rupiahThousandsSeparator
 );
 ?>
 
@@ -476,10 +557,28 @@ $d['subtotal']
 
 <div class="order-action">
 
-<?php if($p['status_pesanan'] == 'menunggu'){ ?>
+<?php if($orderPaymentStatus === 'menunggu_verifikasi' && in_array($_SESSION['role'], ['admin', 'kasir'], true)){ ?>
+<form action="../process/update_payment.php" method="POST" class="payment-form">
+<input type="hidden" name="_csrf_token" value="<?php echo htmlspecialchars(adminCsrfToken(), ENT_QUOTES, 'UTF-8'); ?>">
+<input type="hidden" name="id" value="<?php echo $orderId; ?>">
+<input type="hidden" name="action" value="paid">
+<button type="submit" class="btn-process">Konfirmasi pembayaran</button>
+</form>
+<?php } ?>
+
+<?php if($orderPaymentStatus === 'perlu_refund' && in_array($_SESSION['role'], ['admin', 'kasir'], true)){ ?>
+<form action="../process/update_payment.php" method="POST" class="payment-form">
+<input type="hidden" name="_csrf_token" value="<?php echo htmlspecialchars(adminCsrfToken(), ENT_QUOTES, 'UTF-8'); ?>">
+<input type="hidden" name="id" value="<?php echo $orderId; ?>">
+<input type="hidden" name="action" value="refund">
+<button type="submit" class="btn-done">Tandai dana dikembalikan</button>
+</form>
+<?php } ?>
+
+<?php if($p['status_pesanan'] == 'menunggu' && $orderPaymentStatus === 'dibayar'){ ?>
 <form action="../process/update_status.php" method="POST" class="status-form">
 <input type="hidden" name="_csrf_token" value="<?php echo htmlspecialchars(adminCsrfToken(), ENT_QUOTES, 'UTF-8'); ?>">
-<input type="hidden" name="id" value="<?php echo (int) $p['id_pesanan']; ?>">
+<input type="hidden" name="id" value="<?php echo $orderId; ?>">
 <input type="hidden" name="status" value="diproses">
 <input type="hidden" name="filter" value="<?php echo htmlspecialchars($status, ENT_QUOTES, 'UTF-8'); ?>">
 <button type="submit" class="btn-process -status">
@@ -487,10 +586,10 @@ $d['subtotal']
 <span>Diproses</span>
 </button>
 </form>
-<?php }elseif($p['status_pesanan'] == 'diproses'){ ?>
+<?php }elseif($p['status_pesanan'] == 'diproses' && $orderPaymentStatus === 'dibayar'){ ?>
 <form action="../process/update_status.php" method="POST" class="status-form">
 <input type="hidden" name="_csrf_token" value="<?php echo htmlspecialchars(adminCsrfToken(), ENT_QUOTES, 'UTF-8'); ?>">
-<input type="hidden" name="id" value="<?php echo (int) $p['id_pesanan']; ?>">
+<input type="hidden" name="id" value="<?php echo $orderId; ?>">
 <input type="hidden" name="status" value="selesai">
 <input type="hidden" name="filter" value="<?php echo htmlspecialchars($status, ENT_QUOTES, 'UTF-8'); ?>">
 <button type="submit" class="btn-done -status">
@@ -500,6 +599,15 @@ $d['subtotal']
 </form>
 <?php } ?>
 
+<?php if(!in_array($p['status_pesanan'], ['selesai', 'dibatalkan'], true) && in_array($_SESSION['role'], ['admin', 'kasir'], true)){ ?>
+<form action="../process/cancel_order.php" method="POST" class="cancel-form">
+<input type="hidden" name="_csrf_token" value="<?php echo htmlspecialchars(adminCsrfToken(), ENT_QUOTES, 'UTF-8'); ?>">
+<input type="hidden" name="id" value="<?php echo $orderId; ?>">
+<input type="hidden" name="reason" value="Dibatalkan oleh staf">
+<button type="submit" class="btn btn-outline-danger">Batalkan</button>
+</form>
+<?php } ?>
+
 </div>
 
 </div>
@@ -508,12 +616,25 @@ $d['subtotal']
 
 </div>
 
+<?php if ($totalPages > 1) { ?>
+<nav class="d-flex justify-content-center align-items-center gap-3 my-4" aria-label="Halaman pesanan">
+    <?php if ($currentPage > 1) { ?>
+        <a class="btn btn-outline-secondary" href="?<?= htmlspecialchars(http_build_query(['cari' => $cari, 'status' => $status, 'pembayaran' => $paymentFilter, 'halaman' => $currentPage - 1]), ENT_QUOTES, 'UTF-8'); ?>">Sebelumnya</a>
+    <?php } ?>
+    <span>Halaman <?= (int) $currentPage; ?> / <?= (int) $totalPages; ?></span>
+    <?php if ($currentPage < $totalPages) { ?>
+        <a class="btn btn-outline-secondary" href="?<?= htmlspecialchars(http_build_query(['cari' => $cari, 'status' => $status, 'pembayaran' => $paymentFilter, 'halaman' => $currentPage + 1]), ENT_QUOTES, 'UTF-8'); ?>">Berikutnya</a>
+    <?php } ?>
+</nav>
+<?php } ?>
+
 </div>
 
 <!-- BOTTOM NAV -->
 
 <div class="bottom-navbar">
 
+<?php if (in_array($_SESSION['role'], ['admin', 'kasir'], true)) { ?>
 <a href="index.php">
 
 <i class="bi bi-house-door"></i>
@@ -521,6 +642,7 @@ $d['subtotal']
 <span>Dashboard</span>
 
 </a>
+<?php } ?>
 
 <a
 href="pesanan.php"
@@ -532,6 +654,7 @@ class="active">
 
 </a>
 
+<?php if ($_SESSION['role'] === 'admin') { ?>
 <a href="menu.php">
 
 <i class="bi bi-cup-straw"></i>
@@ -539,7 +662,9 @@ class="active">
 <span>Menu</span>
 
 </a>
+<?php } ?>
 
+<?php if (in_array($_SESSION['role'], ['admin', 'kasir'], true)) { ?>
 <a href="laporan.php">
 
 <i class="bi bi-grid"></i>
@@ -547,6 +672,7 @@ class="active">
 <span>Lainnya</span>
 
 </a>
+<?php } ?>
 
 </div>
 
@@ -623,6 +749,28 @@ form.submit();
 
 });
 
+document.querySelectorAll('.payment-form, .cancel-form').forEach(form => {
+    form.addEventListener('submit', function(event) {
+        event.preventDefault();
+        const isCancellation = form.classList.contains('cancel-form');
+        Swal.fire({
+            title: isCancellation ? 'Batalkan pesanan?' : 'Konfirmasi pembayaran?',
+            text: isCancellation
+                ? 'Stok pesanan akan dikembalikan. Pembayaran yang sudah diterima perlu direfund.'
+                : 'Pastikan pembayaran sudah diterima sebelum mengonfirmasi.',
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonText: 'Ya, lanjutkan',
+            cancelButtonText: 'Batal',
+            confirmButtonColor: '#8a5536'
+        }).then(result => {
+            if (result.isConfirmed) {
+                form.submit();
+            }
+        });
+    });
+});
+
 </script>
 
 <?php if(isset($_GET['success'])){ ?>
@@ -632,7 +780,7 @@ form.submit();
 Swal.fire({
 icon:'success',
 title:'Berhasil',
-text:'Status pesanan berhasil diperbarui',
+text:'Perubahan pesanan berhasil disimpan.',
 confirmButtonColor:'#8a5536'
 });
 
@@ -643,8 +791,8 @@ confirmButtonColor:'#8a5536'
 <script>
 Swal.fire({
 icon:'error',
-title:'Status tidak berubah',
-text:'Pesanan mungkin sudah diperbarui atau tidak ditemukan. Muat ulang halaman lalu coba lagi.',
+title:'Perubahan gagal',
+text:<?php echo json_encode($orderErrorMessage !== '' ? $orderErrorMessage : 'Pesanan mungkin sudah berubah atau tidak dapat diproses. Muat ulang halaman lalu coba lagi.', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>,
 confirmButtonColor:'#8a5536'
 });
 </script>
@@ -691,7 +839,7 @@ let notifAktif = false;
 
 function cekPesananBaru(){
 
-    if(notifAktif){
+    if(notifAktif || document.hidden){
         return;
     }
 
@@ -799,7 +947,7 @@ function cekPesananBaru(){
 
 setInterval(
     cekPesananBaru,
-    3000
+    10000
 );
 
 </script>

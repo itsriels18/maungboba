@@ -1,5 +1,5 @@
 <?php
-session_start();
+require_once __DIR__ . '/../../config/customer_session.php';
 require_once __DIR__ . '/../../config/koneksi.php';
 
 header('Content-Type: application/json');
@@ -17,7 +17,7 @@ $nomor = (int) $_SESSION['antrian']['nomor'];
 
 $q = mysqli_query(
     $conn,
-    "SELECT status_pesanan
+    "SELECT status_pesanan, status_pembayaran
      FROM pesanan
      WHERE id_pesanan='$nomor'
      LIMIT 1"
@@ -45,12 +45,13 @@ if (mysqli_num_rows($q) === 0) {
 
 $data = mysqli_fetch_assoc($q);
 $status = $data['status_pesanan'];
-if ($status === 'selesai') {
+if (in_array($status, ['selesai', 'dibatalkan'], true)) {
     unset($_SESSION['antrian']);
 } else {
     $_SESSION['antrian']['status'] = $status;
 }
 
 echo json_encode([
-    'status' => $status
+    'status' => $status,
+    'payment_status' => $data['status_pembayaran']
 ]);

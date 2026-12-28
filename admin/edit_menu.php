@@ -60,10 +60,12 @@ rel="stylesheet">
 <link
 rel="stylesheet"
 href="../assets/css/admin.css">
+<link rel="stylesheet" href="../assets/css/admin-theme.css?v=6">
 
 </head>
 
-<body>
+<body class="admin-role">
+<?php $adminPageTitle = 'Edit Menu'; $adminPageIcon = 'bi-cup-straw'; include __DIR__ . '/layout/standalone_start.php'; ?>
 
 <div class="form-page">
 
@@ -234,6 +236,7 @@ Kembali
 </div>
 
 </div>
+<?php include __DIR__ . '/layout/standalone_end.php'; ?>
 
 </body>
 </html>

@@ -1,7 +1,6 @@
 <?php
 
-session_start();
-
+require_once __DIR__ . '/../config/customer_session.php';
 require_once __DIR__ . '/../config/koneksi.php';
 
 $order = $_SESSION['antrian'] ?? null;
@@ -12,28 +11,39 @@ if ($orderId < 1) {
     exit;
 }
 
-$orderQuery = mysqli_query($conn, "
-    SELECT metode_pembayaran, total_harga, status_pesanan
-    FROM pesanan
-    WHERE id_pesanan='$orderId'
-    LIMIT 1
-");
-
+$orderQuery = mysqli_prepare(
+    $conn,
+    'SELECT metode_pembayaran, total_harga, status_pesanan, status_pembayaran, nomor_antrian
+     FROM pesanan WHERE id_pesanan = ? LIMIT 1'
+);
 if (!$orderQuery) {
+    error_log('QRIS order query could not be prepared: ' . mysqli_error($conn));
     http_response_code(500);
     exit('Pesanan gagal diperiksa. Silakan kembali dan coba lagi.');
 }
 
-$orderData = mysqli_fetch_assoc($orderQuery);
-if (!$orderData || strtolower($orderData['metode_pembayaran']) !== 'qris') {
+mysqli_stmt_bind_param($orderQuery, 'i', $orderId);
+if (!mysqli_stmt_execute($orderQuery)) {
+    error_log('QRIS order query failed: ' . mysqli_stmt_error($orderQuery));
+    mysqli_stmt_close($orderQuery);
+    http_response_code(500);
+    exit('Pesanan gagal diperiksa. Silakan kembali dan coba lagi.');
+}
+mysqli_stmt_bind_result($orderQuery, $orderPaymentMethod, $orderTotal, $orderStatus, $paymentStatus, $queueNumber);
+$orderFound = mysqli_stmt_fetch($orderQuery);
+mysqli_stmt_close($orderQuery);
+if (!$orderFound || strtolower($orderPaymentMethod) !== 'qris') {
     header('Location: index.php');
     exit;
 }
 
-$queueNumber = (int) ($order['nomor'] ?? 0);
+$queueNumber = (int) $queueNumber;
+if ($queueNumber < 1) {
+    http_response_code(500);
+    exit('Nomor antrean pesanan tidak valid. Silakan hubungi kasir.');
+}
 $orderName = (string) ($order['nama'] ?? '');
-$orderTotal = (int) $orderData['total_harga'];
-$orderStatus = (string) $orderData['status_pesanan'];
+$orderTotal = (int) $orderTotal;
 
 require_once __DIR__ . '/header.php';
 ?>
@@ -65,6 +75,10 @@ require_once __DIR__ . '/header.php';
                 <div class="d-flex justify-content-between gap-3 mt-2">
                     <span>Status pesanan</span>
                     <strong id="orderStatus"><?= htmlspecialchars(ucfirst($orderStatus), ENT_QUOTES, 'UTF-8'); ?></strong>
+                </div>
+                <div class="d-flex justify-content-between gap-3 mt-2">
+                    <span>Status pembayaran</span>
+                    <strong id="paymentStatus">Menunggu verifikasi kasir</strong>
                 </div>
             </div>
 
@@ -184,13 +198,36 @@ function checkQrisOrderStatus() {
                 throw new Error(data.message || 'Status pesanan gagal diperiksa');
             }
 
-            if (!['menunggu', 'diproses', 'selesai'].includes(data.status)) {
+            if (!['menunggu', 'diproses', 'selesai', 'dibatalkan'].includes(data.status)) {
                 return;
             }
 
             const currentStatus = data.status;
             document.getElementById('orderStatus').textContent =
                 currentStatus.charAt(0).toUpperCase() + currentStatus.slice(1);
+            const paymentStatusLabels = {
+                menunggu_verifikasi: 'Menunggu verifikasi kasir',
+                dibayar: 'Dibayar',
+                dibatalkan: 'Dibatalkan',
+                perlu_refund: 'Menunggu pengembalian dana',
+                dikembalikan: 'Dana dikembalikan'
+            };
+            document.getElementById('paymentStatus').textContent =
+                paymentStatusLabels[data.payment_status] || 'Status tidak diketahui';
+
+            if (currentStatus === 'dibatalkan') {
+                completionHandled = true;
+                clearInterval(statusPolling);
+                Swal.fire({
+                    icon: 'warning',
+                    title: 'Pesanan dibatalkan',
+                    text: data.payment_status === 'perlu_refund'
+                        ? 'Kasir perlu memproses pengembalian dana.'
+                        : 'Pesanan sudah dibatalkan.',
+                    confirmButtonText: 'Kembali ke Menu'
+                }).then(() => window.location.replace('index.php'));
+                return;
+            }
 
             if (currentStatus === 'selesai') {
                 finishQrisOrder();

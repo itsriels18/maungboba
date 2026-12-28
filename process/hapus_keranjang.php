@@ -1,11 +1,19 @@
 <?php
-session_start();
+require_once __DIR__ . '/../config/customer_session.php';
+
+if (
+    ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
+    || !customerCsrfIsValid()
+) {
+    http_response_code(403);
+    exit('Permintaan tidak valid. Muat ulang halaman.');
+}
 
 /* ======================
 VALIDASI ID
 ====================== */
 
-if(!isset($_GET['key']) && !isset($_GET['id'])){
+if(!isset($_POST['key']) && !isset($_POST['id'])){
 
     header(
     "Location: ../customer/index.php"
@@ -14,8 +22,8 @@ if(!isset($_GET['key']) && !isset($_GET['id'])){
     exit;
 }
 
-$key = isset($_GET['key']) ? (int) $_GET['key'] : null;
-$id = isset($_GET['id']) ? (int) $_GET['id'] : null;
+$key = isset($_POST['key']) ? (int) $_POST['key'] : null;
+$id = isset($_POST['id']) ? (int) $_POST['id'] : null;
 
 /* ======================
 SESSION KERANJANG
